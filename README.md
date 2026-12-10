@@ -1,6 +1,6 @@
 # pi-spendscope —— Pi Agent 原生「成本记录 + 浪费归因」插件方案
 
-> 状态：方案设计（调研已完成，未开始编码）
+> 状态：方案设计已定稿，插件骨架已落地（T-001 起进入编码阶段）
 > 目标读者：本仓库维护者 / 插件实现者
 
 ## 一句话
@@ -62,6 +62,42 @@ pi-spendscope/                插件名（已定）
 
 > 现有 Pi 插件回答"我花了多少钱"；本插件回答"**哪一次请求、因为什么原因白花了，
 > 并且告诉你改成什么样能省下多少、怎么验证**"。
+
+## 开发：插件骨架（T-001）
+
+仓库根目录即插件包根目录（`package.json` 的 `name` 为 `pi-spendscope`）：
+
+```
+package.json     # pi.extensions → ./index.ts；keywords 含 pi-package
+index.ts         # 扩展入口：默认导出工厂函数（Pi ExtensionAPI）
+lib/             # 内部纯逻辑模块（见 lib/README.md）
+commands/        # 斜杠命令，每个命令一个文件（见 commands/README.md）
+test/            # node:test 用例，入口 test/index.js
+```
+
+### 命令
+
+| 命令 | 作用 |
+|---|---|
+| `node --version` | 需 v24 及以上（用 Node 原生类型剥离直接跑 `.ts`，免编译） |
+| `node --test test/` | **项目约定的测试命令**（新增 `test/*.test.ts` 无需改入口，入口会自动收集） |
+| `node --test test/xxx.test.ts` | 跑单个用例文件 |
+| `npm test` | 等价于 `node --test test/` |
+| `npm run typecheck` | 离线 typecheck 替代（见下） |
+| `pi -e ./` | 在 Pi 里试用本地扩展 |
+
+> 裸跑 `node --test`（不带路径）时，Node 既会发现 `test/index.js`、又会逐个发现
+> `test/*.test.ts`，同一批用例会跑两遍（结果一致）。项目统一用 `node --test test/`。
+
+### 依赖策略
+
+- **零运行时依赖**：`dependencies` 与 `devDependencies` 均为空，不生成 lockfile，不联网装依赖。
+- 宿主包 `@earendil-works/pi-coding-agent` 只作为 **optional peerDependency** 声明
+  （Pi 运行时提供），仅用于 `import type` 取类型。
+- **typecheck 替代方案**：本机没有可离线获得的 TypeScript（npm 缓存中无 `typescript` 包），
+  因此不声明 `typescript` 依赖，改用 Node 原生类型剥离做离线检查：
+  `node --eval "import('./index.ts').then(...)"`（校验 TS 语法与可擦除性）。
+  它 **不做类型检查**；真正的类型检查需在装有宿主包的开发环境里用 `tsc` 跑。
 
 ## 文档索引
 

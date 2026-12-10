@@ -1,0 +1,22 @@
+# lib/ —— 插件内部模块
+
+按 `docs/04-设计方案.md` §6 的规划，这里放可复用的纯逻辑模块（每个模块一个文件）：
+
+| 计划模块 | 职责 | 对应任务 |
+|---|---|---|
+| `ledger.ts` | usage 事件写入、去重（`(sessionId, messageId)`）、聚合查询 | T-002 |
+| `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖），tiers 处理 | T-008 |
+| `prefix.ts` | 请求体规范化 + 公共前缀 / 分叉字节偏移 + 易变内容识别 | T-005 / T-006 |
+| `attribution.ts` | finding 生成（prefix-drift / cold-start / model-switch 等） | T-007 |
+| `savings.ts` | 节省额公式（按 provider 分实现）+ determined/estimate/potential 三档 | T-009 |
+| `budget.ts` | 预算、阈值、提醒节流 | T-011 |
+| `report.ts` | md / csv / html 导出 | T-012 |
+| `verify.ts` | 回放 + 盲评 A/B + decisions 账本 | T-013 |
+
+约定：
+
+- 零运行时依赖，只用 Node 内置模块（`node:fs` / `node:path` / `node:crypto` 等）。
+- 纯函数优先，便于 `node --test` 直接单测；不得读 `~/.pi/agent/auth.json`，不得联网。
+- 所有金额口径标注"目录估算"（`cost.totalFromProvider=false`）。
+
+本任务（T-001）只搭建骨架，故此目录暂时只有本说明文件。

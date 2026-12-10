@@ -1,0 +1,43 @@
+{
+  "name": "pi-spendscope",
+  "version": "0.1.0",
+  "description": "Pi 原生插件：把「一次调用花在哪、哪些前缀白费、能省多少」做成可验证数据（本地只读，目录估算口径）",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "spend",
+    "cost",
+    "attribution",
+    "cache"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "dependencies": {},
+  "devDependencies": {},
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "node --eval \"import('./index.ts').then(() => console.log('typecheck ok: Node 原生类型剥离加载 index.ts 成功（离线，无 tsc）'))\""
+  },
+  "files": [
+    "index.ts",
+    "lib",
+    "commands",
+    "README.md"
+  ]
+}
