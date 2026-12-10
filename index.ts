@@ -18,6 +18,7 @@ import type {
   ExtensionContext,
   MessageEndEvent,
   SessionCompactEvent,
+  BeforeProviderRequestEvent,
 } from "@earendil-works/pi-coding-agent";
 
 import {
@@ -26,6 +27,7 @@ import {
   runSpendCommand,
 } from "./commands/spend.ts";
 import {
+  buildCaptureEvent,
   buildCompactionEvent,
   buildUsageEvent,
   type LooseCompactionEntry,
@@ -33,6 +35,7 @@ import {
 } from "./lib/collector.ts";
 import type { SpendEvent } from "./lib/ledger.ts";
 import { appendSpendEvent, readSpendEvents, resolveLedgerFile } from "./lib/ledger-store.ts";
+import { resolveCaptureMode } from "./lib/prefix.ts";
 import { buildSpendReport, formatStatusText } from "./lib/spend.ts";
 
 /** 插件名，与 package.json 的 name 保持一致。 */
@@ -46,6 +49,9 @@ export const SPEND_STATUS_KEY = "pi-spendscope";
 
 /** 落盘失败最多提示一次，避免刷屏。 */
 let failureNotified = false;
+
+/** 捕获请求序号：同毫秒内的重复请求也能拿到不同的 messageId。 */
+let captureSeq = 0;
 
 /** 当前会话 id（用于去重键的第一段）。 */
 function sessionIdOf(ctx: ExtensionContext): string {
@@ -109,11 +115,30 @@ function refreshStatus(ctx: ExtensionContext): void {
  * Pi 加载扩展时调用的工厂函数。
  *
  * 注册：
+ * - `before_provider_request`：请求发出前捕获请求体 → 前缀指纹（默认 hash 模式，不留明文）
  * - `message_end`：每条带 usage 的消息 → 一条 usage 事件
  * - `session_compact`：压缩完成后 → 一条 compaction 事件（金额单列，不混入普通调用总额）
  * - `/spend` 命令：输出今日 / 本会话花费（目录估算口径）
  */
 export default function piSpendscope(pi: ExtensionAPI): void {
+  // 捕获钩子：只观察，不改请求体。
+  // 注意：宿主要求 handler 返回 undefined，否则返回值会替换掉 provider 请求 payload。
+  pi.on("before_provider_request", (event: BeforeProviderRequestEvent, ctx: ExtensionContext) => {
+    try {
+      const mode = resolveCaptureMode(process.env);
+      if (mode === "off") return;
+      const payload = event?.payload;
+      // messageId 只需唯一：时间戳 + 进程内序号（同一毫秒内的重复请求也不撞键）。
+      const messageId = `cap:${Date.now().toString(36)}:${captureSeq++}`;
+      record(
+        ctx,
+        buildCaptureEvent({ payload, mode, sessionId: sessionIdOf(ctx), messageId }),
+      );
+    } catch {
+      // 捕获失败不得影响请求本身。
+    }
+  });
+
   pi.on("message_end", (event: MessageEndEvent, ctx: ExtensionContext) => {
     const message = event?.message as unknown as LooseMessage;
     record(ctx, buildUsageEvent(message, sessionIdOf(ctx)));

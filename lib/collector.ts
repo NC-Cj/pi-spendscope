@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 
 import { createSpendEvent, type SpendEvent } from "./ledger.ts";
+import { contentSnippet, hashPrefix, requestHash, type CaptureMode } from "./prefix.ts";
 
 /** Pi 侧 usage 的宽松描述。 */
 export interface LooseUsage {
@@ -159,5 +160,64 @@ export function buildCompactionEvent(
       cacheWrite: cost.cacheWrite,
       totalFromProvider: cost.totalFromProvider,
     },
+  });
+}
+
+/** 构造捕获事件的输入。 */
+export interface CaptureEventInput {
+  /** Pi 发出的 provider 请求 payload（结构未固定，宽松处理）。 */
+  payload: unknown;
+  /** 捕获模式：off 不捕获；hash（默认）只留指纹 + 骨架片段；full 允许留内容片段。 */
+  mode: CaptureMode;
+  sessionId: string;
+  /** 本次请求的唯一 id（调用方提供，保证每次 provider 请求都单独记账）。 */
+  messageId: string;
+  ts?: string | number;
+  provider?: string;
+  model?: string;
+}
+
+/** 从 payload 里取字符串字段（provider / model），取不到返回 undefined。 */
+function payloadString(payload: unknown, key: string): string | undefined {
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * 由 before_provider_request 的请求 payload 构造捕获事件（kind="capture"）。
+ *
+ * 模式语义（docs/04 §7）：
+ * - `off` → 不捕获，返回 null；
+ * - `hash`（默认）→ 只写 `requestHash` + **归一化骨架**的短片段（≤200 字节），
+ *   骨架不含任何内容 → 账本里不可能出现 prompt 明文，`containsPlaintext` 为 false；
+ * - `full` → 允许写归一化后的内容片段，并标记 `containsPlaintext: true`
+ *   （供后续 UI 明示「将保留请求体片段」）。
+ */
+export function buildCaptureEvent(input: CaptureEventInput): SpendEvent | null {
+  const mode = input.mode;
+  if (mode === "off") return null;
+
+  let snippet = "";
+  let containsPlaintext = false;
+  if (mode === "full") {
+    const content = contentSnippet(input.payload);
+    snippet = content.snippet;
+    containsPlaintext = true;
+  } else {
+    snippet = hashPrefix(input.payload).snippet;
+  }
+
+  return createSpendEvent({
+    kind: "capture",
+    sessionId: input.sessionId,
+    messageId: input.messageId,
+    ts: input.ts,
+    provider: input.provider ?? payloadString(input.payload, "provider"),
+    model: input.model ?? payloadString(input.payload, "model"),
+    requestHash: requestHash(input.payload),
+    captureMode: mode,
+    prefixSnippet: snippet,
+    containsPlaintext,
   });
 }

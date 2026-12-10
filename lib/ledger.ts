@@ -9,9 +9,16 @@
  * 本文件不依赖 Pi 运行时，也不做任何 IO：可在无 Pi 环境下单测。
  * 落盘层见 lib/ledger-store.ts；Pi 事件采集见 lib/collector.ts。
  */
+import type { CaptureMode } from "./prefix.ts";
 
-/** 事件类别：普通模型调用 / 上下文压缩。 */
-export type SpendEventKind = "usage" | "compaction";
+/** 事件类别：普通模型调用 / 上下文压缩 / 请求捕获（指纹）。 */
+export type SpendEventKind = "usage" | "compaction" | "capture";
+
+/**
+ * 捕获模式：off = 不捕获；hash = 只留指纹 + 骨架片段（默认）；full = 允许留内容片段。
+ * 定义在 lib/prefix.ts（此处仅类型引用，避免运行时耦合）。
+ */
+export type { CaptureMode };
 
 /** token 用量（只保留账本关心的四类）。 */
 export interface SpendUsage {
@@ -44,6 +51,14 @@ export interface SpendEvent {
   usage: SpendUsage;
   cost: SpendCost;
   currency: "USD";
+  /** 捕获事件（kind="capture"）的请求体指纹；其余事件为 undefined。 */
+  requestHash?: string;
+  /** 捕获事件使用的捕获模式。 */
+  captureMode?: CaptureMode;
+  /** 捕获事件保存的片段（≤200 字节）；hash 模式下来自骨架（无内容明文）。 */
+  prefixSnippet?: string;
+  /** 片段是否含明文（仅 full 模式为 true）。 */
+  containsPlaintext?: boolean;
 }
 
 /** 写入事件时的输入（字段可缺省，缺省值由 normalize* 补齐）。 */
@@ -57,6 +72,10 @@ export interface SpendEventInput {
   usage?: Partial<SpendUsage>;
   cost?: Partial<SpendCost>;
   currency?: "USD";
+  requestHash?: string;
+  captureMode?: CaptureMode;
+  prefixSnippet?: string;
+  containsPlaintext?: boolean;
 }
 
 /** 单个口径桶的合计。 */
@@ -84,6 +103,8 @@ export interface LedgerTotals {
 export interface LedgerSummary {
   usage: LedgerTotals;
   compaction: LedgerTotals;
+  /** 捕获事件桶：只有次数，无金额（捕获事件不产生费用）。 */
+  capture: LedgerTotals;
   currency: "USD";
   /** 金额口径标记：始终为「目录估算」。 */
   costBasis: "catalog-estimate";
@@ -149,16 +170,18 @@ export function normalizeTs(raw: string | number | undefined | null): string {
  * messageId 缺省时按 kind 生成占位 id：
  * - usage → `msg:<ts>`
  * - compaction → `compact:<ts>`
+ * - capture → `cap:<ts>`
  * 该占位只在同一毫秒内重复出现时才会撞键；采集层（lib/collector.ts）会给出更稳的 id。
  */
 export function createSpendEvent(input: SpendEventInput): SpendEvent {
-  const kind: SpendEventKind = input.kind === "compaction" ? "compaction" : "usage";
+  const kind: SpendEventKind =
+    input.kind === "compaction" ? "compaction" : input.kind === "capture" ? "capture" : "usage";
   const ts = normalizeTs(input.ts);
   const messageId =
     typeof input.messageId === "string" && input.messageId.length > 0
       ? input.messageId
-      : `${kind === "compaction" ? "compact" : "msg"}:${ts}`;
-  return {
+      : `${kind === "compaction" ? "compact" : kind === "capture" ? "cap" : "msg"}:${ts}`;
+  const event: SpendEvent = {
     kind,
     sessionId: typeof input.sessionId === "string" ? input.sessionId : "",
     messageId,
@@ -169,6 +192,14 @@ export function createSpendEvent(input: SpendEventInput): SpendEvent {
     cost: normalizeCost(input.cost),
     currency: input.currency ?? "USD",
   };
+  // 捕获字段只在 capture 事件上保留；读回账本时同样要保住它们。
+  if (kind === "capture") {
+    if (typeof input.requestHash === "string") event.requestHash = input.requestHash;
+    if (input.captureMode !== undefined) event.captureMode = input.captureMode;
+    if (typeof input.prefixSnippet === "string") event.prefixSnippet = input.prefixSnippet;
+    if (input.containsPlaintext !== undefined) event.containsPlaintext = input.containsPlaintext;
+  }
+  return event;
 }
 
 /** 去重键：(sessionId, messageId)。 */
@@ -213,6 +244,7 @@ export function aggregate(events: readonly SpendEvent[]): LedgerSummary {
   const seen = new Set<string>();
   const usage = emptyTotals();
   const compaction = emptyTotals();
+  const capture = emptyTotals();
   let totalEvents = 0;
 
   for (const event of events) {
@@ -221,6 +253,11 @@ export function aggregate(events: readonly SpendEvent[]): LedgerSummary {
     seen.add(key);
     totalEvents += 1;
 
+    // 捕获事件只计数，不进金额桶（避免污染「今日花费 / 调用次数」）。
+    if (event.kind === "capture") {
+      capture.count += 1;
+      continue;
+    }
     const bucket = event.kind === "compaction" ? compaction : usage;
     bucket.count += 1;
     bucket.totalCost += event.cost.total;
@@ -237,6 +274,7 @@ export function aggregate(events: readonly SpendEvent[]): LedgerSummary {
   return {
     usage,
     compaction,
+    capture,
     currency: "USD",
     costBasis: "catalog-estimate",
     totalEvents,
