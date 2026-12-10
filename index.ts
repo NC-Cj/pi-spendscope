@@ -22,10 +22,31 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 import {
+  BUDGET_COMMAND_DESCRIPTION,
+  BUDGET_COMMAND_NAME,
+  runBudgetCommand,
+} from "./commands/budget.ts";
+import {
+  CAPTURE_COMMAND_DESCRIPTION,
+  CAPTURE_COMMAND_NAME,
+  runCaptureCommand,
+} from "./commands/capture.ts";
+import {
+  RECONCILE_COMMAND_DESCRIPTION,
+  RECONCILE_COMMAND_NAME,
+  runReconcileCommand,
+} from "./commands/reconcile.ts";
+import {
   SPEND_COMMAND_DESCRIPTION,
   SPEND_COMMAND_NAME,
   runSpendCommand,
 } from "./commands/spend.ts";
+import {
+  WASTE_COMMAND_DESCRIPTION,
+  WASTE_COMMAND_NAME,
+  WASTE_WIDGET_KEY,
+  runWasteCommand,
+} from "./commands/waste.ts";
 import {
   buildCaptureEvent,
   buildCompactionEvent,
@@ -126,7 +147,14 @@ function refreshStatus(ctx: ExtensionContext): void {
  * - `before_provider_request`：请求发出前捕获请求体 → 前缀指纹（默认 hash 模式，不留明文）
  * - `message_end`：每条带 usage 的消息 → 一条 usage 事件
  * - `session_compact`：压缩完成后 → 一条 compaction 事件（金额单列，不混入普通调用总额）
- * - `/spend` 命令：输出今日 / 本会话花费（目录估算口径）
+ * - `/spend`：今日 / 本会话花费（目录估算口径）
+ * - `/waste`：浪费归因清单 + Top3 浪费点 widget（`ctx.ui.setWidget`）
+ * - `/budget`：今日 / 本月预算进度（默认只提醒，不阻断）
+ * - `/capture`：捕获模式切换（off / hash / full）
+ * - `/reconcile`：与 Pi footer 对账
+ *
+ * 【id 唯一】状态栏 key、widget key 与命令名共用一个命名空间（每次加载一份），
+ * 冲突的命令**不注册**并在控制台报错，避免与其它扩展互相覆盖。
  */
 export default function piSpendscope(pi: ExtensionAPI): void {
   // 捕获钩子：只观察，不改请求体。
@@ -172,11 +200,63 @@ export default function piSpendscope(pi: ExtensionAPI): void {
   });
 
   // registerCommand 在宿主里始终存在；这里用可选调用以便在没有宿主的测试桩里安全跳过。
-  pi.registerCommand?.(SPEND_COMMAND_NAME, {
+  //
+  // id 唯一性：状态栏 key（pi-spendscope）、widget key（pi-spendscope-waste）与命令名
+  // 共用一个命名空间；重复的命令名一律不注册（并报一次错），避免互相覆盖。
+  const usedIds = new Set<string>([SPEND_STATUS_KEY, WASTE_WIDGET_KEY]);
+  const reportedConflicts = new Set<string>();
+
+  const registerUniqueCommand = (
+    name: string,
+    options: {
+      description: string;
+      handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+    },
+  ): void => {
+    if (usedIds.has(name)) {
+      if (!reportedConflicts.has(name)) {
+        reportedConflicts.add(name);
+        console.error(`pi-spendscope: 命令 id 冲突，已跳过注册：${name}`);
+      }
+      return;
+    }
+    usedIds.add(name);
+    pi.registerCommand?.(name, options);
+  };
+
+  registerUniqueCommand(SPEND_COMMAND_NAME, {
     description: SPEND_COMMAND_DESCRIPTION,
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       runSpendCommand(ctx);
       refreshStatus(ctx);
+    },
+  });
+
+  registerUniqueCommand(WASTE_COMMAND_NAME, {
+    description: WASTE_COMMAND_DESCRIPTION,
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      runWasteCommand(ctx);
+    },
+  });
+
+  registerUniqueCommand(BUDGET_COMMAND_NAME, {
+    description: BUDGET_COMMAND_DESCRIPTION,
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      runBudgetCommand({ cwd: ctx.cwd, env: process.env, args, ui: ctx.ui });
+    },
+  });
+
+  registerUniqueCommand(CAPTURE_COMMAND_NAME, {
+    description: CAPTURE_COMMAND_DESCRIPTION,
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      runCaptureCommand({ args, env: process.env, ui: ctx.ui });
+    },
+  });
+
+  registerUniqueCommand(RECONCILE_COMMAND_NAME, {
+    description: RECONCILE_COMMAND_DESCRIPTION,
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      runReconcileCommand({ cwd: ctx.cwd, env: process.env, ui: ctx.ui });
     },
   });
 }

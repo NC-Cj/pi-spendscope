@@ -38,6 +38,7 @@
     "index.ts",
     "lib",
     "commands",
+    "docs",
     "README.md"
   ]
 }
