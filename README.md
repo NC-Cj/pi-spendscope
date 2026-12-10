@@ -116,6 +116,40 @@ pi-spendscope/                插件名（已定）
 > `session_before_compact` 不带用量数据（`CompactionPreparation` 里没有 `usage`），
 > 因此只在压缩成功后落一条 `compaction` 事件，避免同一压缩被记两次。
 
+## 花费展示：`/spend` 与状态栏（T-003）
+
+### `/spend` 命令
+
+```
+pi-spendscope · 花费（目录估算）
+今日总额：$1.00（2 次调用）
+本会话总额：$0.25（1 次调用）
+今日压缩（单列，不计入总额）：$0.50（1 次）
+```
+
+- 今日总额 / 本会话总额 = 普通模型调用（`usage` 事件）的 `cost.total` 之和，按去重键 `(sessionId, messageId)` 计入一次。
+- **压缩成本单列**，不混入上面两个总额。
+- 无记录时输出友好空态「今天还没有花钱记录。」，不报错。
+- 金额口径一律是**目录估算**（`cost.totalFromProvider=false`），文案里已标注。
+
+### 状态栏
+
+- 落点：`ctx.ui.setStatus("pi-spendscope", "今日 $0.42 · 目录估算")`（key 稳定，避免与其他扩展冲突）。
+- 刷新时机：每次 `message_end` / `session_compact` 落账后，以及执行 `/spend` 之后。
+- 文本含「今日 $」字样，金额固定两位小数。
+
+### 「今天」的定义（重要）
+
+- **「今天」= 运行机器本地时区的自然日**（本地时间 00:00:00 起算）。
+- 事件时间戳（ISO 字符串）按本地时区落到哪一天来判断是否计入今日。
+- 纯函数 `lib/spend.ts` 的 `buildSpendReport(events, { today, sessionId })` 接受注入的「今天」，
+  因此测试不依赖机器时区与当前时间。
+
+### 金额展示精度
+
+- 文案里的金额四舍五入到分（两位小数）；未舍入的精确值保留在 `buildSpendReport` 返回的
+  `todayTotal` / `sessionTotal` 字段里（供后续对账任务 T-004 使用）。
+
 ## 开发：插件骨架（T-001）
 
 仓库根目录即插件包根目录（`package.json` 的 `name` 为 `pi-spendscope`）：

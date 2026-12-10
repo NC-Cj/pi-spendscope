@@ -5,18 +5,26 @@
  * - 目录结构与职责划分：docs/04-设计方案.md §6
  * - 扩展入口签名（默认导出工厂函数，接收 ExtensionAPI）：Pi 1.8.0 文档 extensions.md
  * - 采集钩子语义：docs/02-Pi-扩展能力与数据落盘.md §3（message_end / session_compact）
+ * - 命令与状态栏落点：docs/04-设计方案.md §4、docs/02 §4（registerCommand / ctx.ui.setStatus）
  *
- * 本文件只做「薄绑定」：注册钩子 → 调用 lib/ 里的映射与落盘逻辑；
- * 所有业务规则（去重、聚合、金额口径）都在 lib/ledger.ts 与 lib/ledger-store.ts 中。
- * 类型只用 `import type` 引入宿主包，未安装时也会被 Node 的原生类型剥离擦除，不产生运行时依赖。
+ * 本文件只做「薄绑定」：注册钩子与命令 → 调用 lib/ 与 commands/ 里的逻辑；
+ * 所有业务规则（去重、聚合、金额口径、文案格式）都在 lib/ledger.ts、lib/ledger-store.ts
+ * 与 lib/spend.ts 中。类型只用 `import type` 引入宿主包，未安装时也会被 Node 的原生
+ * 类型剥离擦除，不产生运行时依赖。
  */
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
   MessageEndEvent,
   SessionCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 
+import {
+  SPEND_COMMAND_DESCRIPTION,
+  SPEND_COMMAND_NAME,
+  runSpendCommand,
+} from "./commands/spend.ts";
 import {
   buildCompactionEvent,
   buildUsageEvent,
@@ -24,13 +32,17 @@ import {
   type LooseMessage,
 } from "./lib/collector.ts";
 import type { SpendEvent } from "./lib/ledger.ts";
-import { appendSpendEvent, resolveLedgerFile } from "./lib/ledger-store.ts";
+import { appendSpendEvent, readSpendEvents, resolveLedgerFile } from "./lib/ledger-store.ts";
+import { buildSpendReport, formatStatusText } from "./lib/spend.ts";
 
 /** 插件名，与 package.json 的 name 保持一致。 */
 export const PLUGIN_NAME = "pi-spendscope";
 
 /** 插件版本，与 package.json 的 version 保持一致。 */
 export const PLUGIN_VERSION = "0.1.0";
+
+/** 状态栏条目的 key（稳定 id，避免与其他扩展冲突）。 */
+export const SPEND_STATUS_KEY = "pi-spendscope";
 
 /** 落盘失败最多提示一次，避免刷屏。 */
 let failureNotified = false;
@@ -49,6 +61,12 @@ function ledgerFileOf(ctx: ExtensionContext): string {
   return resolveLedgerFile({ cwd: ctx.cwd, env: process.env });
 }
 
+/** 宿主 UI 的宽松视图：setStatus / notify 在不同模式下可能缺失。 */
+interface LooseUi {
+  setStatus?: (key: string, text: string | undefined) => void;
+  notify?: (message: string, type?: "info" | "warning" | "error") => void;
+}
+
 /** 写盘；失败只提示一次，不影响主流程（账本写入不应阻断会话）。 */
 function record(ctx: ExtensionContext, event: SpendEvent | null): void {
   if (!event) return;
@@ -59,7 +77,9 @@ function record(ctx: ExtensionContext, event: SpendEvent | null): void {
       failureNotified = true;
       const detail = error instanceof Error ? error.message : String(error);
       try {
-        ctx.ui?.notify?.(`pi-spendscope: 账本写入失败（${detail}）`);
+        (ctx.ui as unknown as LooseUi | undefined)?.notify?.(
+          `pi-spendscope: 账本写入失败（${detail}）`,
+        );
       } catch {
         // UI 不可用时静默忽略。
       }
@@ -68,20 +88,50 @@ function record(ctx: ExtensionContext, event: SpendEvent | null): void {
 }
 
 /**
+ * 刷新状态栏：显示今日花费（目录估算口径）。
+ *
+ * 读账本或写状态失败都只影响状态栏本身，不影响会话主流程。
+ */
+function refreshStatus(ctx: ExtensionContext): void {
+  try {
+    const events = readSpendEvents(ledgerFileOf(ctx));
+    const report = buildSpendReport(events, { today: new Date(), sessionId: sessionIdOf(ctx) });
+    (ctx.ui as unknown as LooseUi | undefined)?.setStatus?.(
+      SPEND_STATUS_KEY,
+      formatStatusText(report),
+    );
+  } catch {
+    // 状态栏是尽力而为的辅助信息。
+  }
+}
+
+/**
  * Pi 加载扩展时调用的工厂函数。
  *
- * 注册两个采集钩子：
+ * 注册：
  * - `message_end`：每条带 usage 的消息 → 一条 usage 事件
  * - `session_compact`：压缩完成后 → 一条 compaction 事件（金额单列，不混入普通调用总额）
+ * - `/spend` 命令：输出今日 / 本会话花费（目录估算口径）
  */
 export default function piSpendscope(pi: ExtensionAPI): void {
   pi.on("message_end", (event: MessageEndEvent, ctx: ExtensionContext) => {
     const message = event?.message as unknown as LooseMessage;
     record(ctx, buildUsageEvent(message, sessionIdOf(ctx)));
+    refreshStatus(ctx);
   });
 
   pi.on("session_compact", (event: SessionCompactEvent, ctx: ExtensionContext) => {
     const entry = event?.compactionEntry as unknown as LooseCompactionEntry;
     record(ctx, buildCompactionEvent(entry, sessionIdOf(ctx)));
+    refreshStatus(ctx);
+  });
+
+  // registerCommand 在宿主里始终存在；这里用可选调用以便在没有宿主的测试桩里安全跳过。
+  pi.registerCommand?.(SPEND_COMMAND_NAME, {
+    description: SPEND_COMMAND_DESCRIPTION,
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      runSpendCommand(ctx);
+      refreshStatus(ctx);
+    },
   });
 }

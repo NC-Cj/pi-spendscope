@@ -5,6 +5,7 @@
 | 计划模块 | 职责 | 对应任务 |
 |---|---|---|
 | `ledger.ts` | usage 事件写入、去重（`(sessionId, messageId)`）、聚合查询 | T-002 |
+| `spend.ts` | 今日 / 本会话花费汇总与文案格式化（纯函数，可注入「今天」） | T-003 |
 | `ledger-store.ts` | 账本落盘：JSONL 追加 + 路径解析（`PI_SPENDSCOPE_DIR` 可覆盖） | T-002 |
 | `collector.ts` | Pi 事件（`message_end` / `session_compact`）→ 账本事件映射 | T-002 |
 | `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖），tiers 处理 | T-008 |
@@ -28,3 +29,8 @@ T-002 起，`ledger.ts` / `ledger-store.ts` / `collector.ts` 已落地：
 - `ledger.ts`：纯函数（事件规范化、去重键、写入、聚合口径），无 IO。
 - `ledger-store.ts`：默认落盘 `<项目工作目录>/.pi/spendscope/ledger.jsonl`。
 - `collector.ts`：Pi 消息/压缩条目 → `SpendEvent` 的宽松映射。
+
+T-003 起，`spend.ts` 已落地：
+
+- `spend.ts`：纯函数（今日/本会话汇总、金额格式化、`/spend` 文案、状态栏文案），无 IO。
+- 「今天」= 本地时区自然日；`buildSpendReport` 接受注入的 `today` 与 `sessionId`，便于单测。
