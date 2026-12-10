@@ -1,8 +1,10 @@
 /**
- * 请求捕获与规范化 —— 前缀指纹 / 明文隔离（纯函数，无 IO）。
+ * 请求捕获与规范化 —— 前缀指纹 / 明文隔离 / 公共前缀与分叉定位（纯函数，无 IO）。
  *
  * 约定来源：
  * - 规范化 + 前缀指纹算法：docs/04-设计方案.md §3.1「前缀指纹与分叉定位」
+ * - 公共前缀字节数 L、分叉字节偏移、易变内容分类：docs/04 §3.1 第 5 步（T-006）
+ * - 归组键 callSite / prefixBytes 字段：docs/04 §5 数据模型
  * - 数据模型字段（requestHash）：docs/04 §5
  * - 捕获模式与明文隔离：docs/04 §7「安全与隐私」
  *   （默认只保留指纹 + 归一化后的骨架片段，默认截断 200 字节；
@@ -289,4 +291,167 @@ export function resolveCaptureMode(
   if (typeof raw !== "string") return DEFAULT_CAPTURE_MODE;
   const normalized = raw.trim().toLowerCase();
   return isCaptureMode(normalized) ? normalized : DEFAULT_CAPTURE_MODE;
+}
+
+/* ------------------------------------------------------------------ *
+ * 以下为 T-006：公共前缀 / 分叉偏移 / 易变内容分类（T-006）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 是否允许保存**内容片段**（可能含明文）。
+ *
+ * 只有 `full` 模式才允许；`hash`（默认）只存指纹与**不含内容的骨架**片段，
+ * `off` 什么都不存。捕获事件写入路径必须遵守这个判定（见 lib/collector.ts）。
+ */
+export function allowsSnippet(mode: CaptureMode): boolean {
+  return mode === "full";
+}
+
+/** 易变内容分类：分叉点附近的内容是不是「每次都会变」的东西。 */
+export type VolatileReason =
+  | "timestamp"
+  | "uuid"
+  | "absolute-path"
+  | "autoincrement"
+  | "unknown";
+
+/** ISO 时间戳（日期时间 / 日期均可）。 */
+const TIMESTAMP_PATTERN =
+  /\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?/;
+
+/** UUID（含无连字符的 32 位形态）。 */
+const UUID_PATTERN =
+  /\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})\b/i;
+
+/** 绝对路径：Windows 盘符路径（C:\...）或 POSIX 绝对路径（/a/b）。 */
+const ABSOLUTE_PATH_PATTERN =
+  /(?:[A-Za-z]:\\[^ \t\r\n"'<>|]*|(?<![:\w])\/(?:[^\s"'<>|:*?\\/]+\/)+[^\s"'<>|:*?\\]*)/;
+
+/** 自增 id：id / seq / revision / index … 形态的递增编号，或 `name_123` 形态。 */
+const AUTOINCREMENT_PATTERN =
+  /(?:\b(?:ids?|seqno|seq|serial|revision|rev|num|number|index|counter)[-_=:]?\d+\b|(?:[A-Za-z][A-Za-z0-9]*[-_])+(?:ids?|seqno|seq|serial|revision|rev|num|number|index|counter)[-_=:]?\d+\b|(?:[A-Za-z][A-Za-z0-9]*[-_])\d{2,}\b)/i;
+
+/** 认不出来的 id（长随机串）：归为 unknown。 */
+const UNKNOWN_ID_PATTERN =
+  /\b(?=[A-Za-z0-9_-]{16,}\b)(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{16,}\b/;
+
+/** 易变内容识别规则（按优先级排列，先匹配到的胜出）。 */
+const VOLATILE_RULES: { reason: VolatileReason; pattern: RegExp }[] = [
+  { reason: "timestamp", pattern: TIMESTAMP_PATTERN },
+  { reason: "uuid", pattern: UUID_PATTERN },
+  { reason: "absolute-path", pattern: ABSOLUTE_PATH_PATTERN },
+  { reason: "autoincrement", pattern: AUTOINCREMENT_PATTERN },
+  { reason: "unknown", pattern: UNKNOWN_ID_PATTERN },
+];
+
+/**
+ * 判断一段文本里是否含易变内容（时间戳 / uuid / 绝对路径 / 自增 id）。
+ *
+ * 返回的 reason 是**第一个命中的类型**；都没命中时 `volatile` 为 false 且不带 reason。
+ */
+export function classifyVolatile(text: string): { volatile: boolean; reason?: VolatileReason } {
+  if (typeof text !== "string" || text.length === 0) return { volatile: false };
+  for (const rule of VOLATILE_RULES) {
+    if (rule.pattern.test(text)) return { volatile: true, reason: rule.reason };
+  }
+  return { volatile: false };
+}
+
+/**
+ * 请求体的**原始**稳定字节（键排序 + JSON.stringify，不做易变归一化）。
+ *
+ * 用途：内存中的公共前缀 / 分叉定位（缓存前缀就发生在真实请求字节上，
+ * 所以这里不能剔除时间戳等易变字段，否则看不到分叉点）。
+ *
+ * ⚠ 该字节串含明文，**只能用于内存比较**，不得写进账本
+ * （hash 模式只写偏移量与易变分类结果，见 lib/collector.ts）。
+ */
+export function serializePayloadBytes(payload: unknown): Buffer {
+  return Buffer.from(stableStringify(payload), "utf-8");
+}
+
+/** 最长公共前缀的字节数（UTF-8 字节语义，不是 JS 字符数）。 */
+export function longestCommonPrefixBytes(a: string, b: string): number {
+  return longestCommonPrefixBytesOfBuffers(
+    Buffer.from(a, "utf-8"),
+    Buffer.from(b, "utf-8"),
+  );
+}
+
+/** 最长公共前缀的字节数（两个字节串）。 */
+export function longestCommonPrefixBytesOfBuffers(a: Buffer, b: Buffer): number {
+  const limit = Math.min(a.length, b.length);
+  let index = 0;
+  while (index < limit && a[index] === b[index]) index += 1;
+  return index;
+}
+
+/** 分叉定位结果。 */
+export interface Divergence {
+  /** 最长公共前缀的字节数（= 分叉字节偏移）。 */
+  prefixBytes: number;
+  /** 首个差异字节的位置（= prefixBytes）。 */
+  offset: number;
+  /** 上一请求在该位置的字节；上一请求已结束（是前缀）时为 undefined。 */
+  prevByte?: number;
+  /** 当前请求在该位置的字节；当前请求已结束（是前缀）时为 undefined。 */
+  currByte?: number;
+  /** 两个字节串完全相同（没有分叉）。 */
+  identical: boolean;
+}
+
+/**
+ * 定位两条请求字节串的首个差异字节。
+ *
+ * 一侧是另一侧的前缀时（长度不同）也能正确给出：
+ * offset = 较短一方的长度，缺失侧的字节为 undefined。
+ */
+export function findDivergence(prevBytes: Buffer, currBytes: Buffer): Divergence {
+  const prefixBytes = longestCommonPrefixBytesOfBuffers(prevBytes, currBytes);
+  const prevByte = prefixBytes < prevBytes.length ? prevBytes[prefixBytes] : undefined;
+  const currByte = prefixBytes < currBytes.length ? currBytes[prefixBytes] : undefined;
+  return {
+    prefixBytes,
+    offset: prefixBytes,
+    prevByte,
+    currByte,
+    identical: prevBytes.length === currBytes.length && prefixBytes === prevBytes.length,
+  };
+}
+
+/** 分叉点前后用于判断易变内容的上下文字节数（docs/04 §3.1 第 5 步：各取前后 80 字节）。 */
+export const DEFAULT_DIVERGENCE_CONTEXT_BYTES = 80;
+
+/** 公共前缀分析结果：在分叉定位之上追加「是否易变内容」的判定。 */
+export interface PrefixAnalysis extends Divergence {
+  /** 分叉点附近是否由易变内容引起。 */
+  volatile: boolean;
+  /** 易变内容类型（volatile 为 true 时给出）。 */
+  reason?: VolatileReason;
+}
+
+/**
+ * 公共前缀分析：求最长公共前缀字节数 L，并判断分叉点附近是不是易变内容。
+ *
+ * 注意：返回结果**不含**任何上下文原文（上下文只在函数内部用于分类），
+ * 因此可以安全地写进账本（hash 模式也只写 offset / reason 这类结果）。
+ */
+export function analyzePrefix(
+  prevBytes: Buffer,
+  currBytes: Buffer,
+  options: { contextBytes?: number } = {},
+): PrefixAnalysis {
+  const divergence = findDivergence(prevBytes, currBytes);
+  const contextBytes = options.contextBytes ?? DEFAULT_DIVERGENCE_CONTEXT_BYTES;
+  const start = Math.max(0, divergence.offset - contextBytes);
+  const end = divergence.offset + contextBytes;
+  // 当前请求没有内容时（例如它是上一请求的前缀），退回看上一请求的上下文。
+  const source = currBytes.length > divergence.offset ? currBytes : prevBytes;
+  const window = source.subarray(start, Math.min(end, source.length));
+  const verdict = classifyVolatile(window.toString("utf-8"));
+  return {
+    ...divergence,
+    volatile: verdict.volatile,
+    ...(verdict.reason ? { reason: verdict.reason } : {}),
+  };
 }

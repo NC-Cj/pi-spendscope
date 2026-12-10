@@ -33,6 +33,7 @@ import {
   type LooseCompactionEntry,
   type LooseMessage,
 } from "./lib/collector.ts";
+import { CallSiteTracker } from "./lib/callsite.ts";
 import type { SpendEvent } from "./lib/ledger.ts";
 import { appendSpendEvent, readSpendEvents, resolveLedgerFile } from "./lib/ledger-store.ts";
 import { resolveCaptureMode } from "./lib/prefix.ts";
@@ -52,6 +53,13 @@ let failureNotified = false;
 
 /** 捕获请求序号：同毫秒内的重复请求也能拿到不同的 messageId。 */
 let captureSeq = 0;
+
+/**
+ * call site 追踪器（内存态）：算归组键 + 同 call site 相邻两请求的公共前缀 / 分叉偏移。
+ *
+ * 只保留每个 call site 最近一次请求的字节串（含明文，仅内存比较，不落盘）。
+ */
+const captureTracker = new CallSiteTracker();
 
 /** 当前会话 id（用于去重键的第一段）。 */
 function sessionIdOf(ctx: ExtensionContext): string {
@@ -130,9 +138,21 @@ export default function piSpendscope(pi: ExtensionAPI): void {
       const payload = event?.payload;
       // messageId 只需唯一：时间戳 + 进程内序号（同一毫秒内的重复请求也不撞键）。
       const messageId = `cap:${Date.now().toString(36)}:${captureSeq++}`;
+      // 归组 + 分叉：hash 模式下只把偏移量与易变分类结果写进账本，不写原文。
+      const sessionId = sessionIdOf(ctx);
+      const tracked = captureTracker.observe({ payload, sessionId });
       record(
         ctx,
-        buildCaptureEvent({ payload, mode, sessionId: sessionIdOf(ctx), messageId }),
+        buildCaptureEvent({
+          payload,
+          mode,
+          sessionId,
+          messageId,
+          callSite: tracked.callSite,
+          prefixBytes: tracked.prefixBytes,
+          divergenceOffset: tracked.divergenceOffset,
+          divergenceReason: tracked.divergenceReason,
+        }),
       );
     } catch {
       // 捕获失败不得影响请求本身。

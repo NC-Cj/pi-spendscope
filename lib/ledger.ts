@@ -9,7 +9,7 @@
  * 本文件不依赖 Pi 运行时，也不做任何 IO：可在无 Pi 环境下单测。
  * 落盘层见 lib/ledger-store.ts；Pi 事件采集见 lib/collector.ts。
  */
-import type { CaptureMode } from "./prefix.ts";
+import type { CaptureMode, VolatileReason } from "./prefix.ts";
 
 /** 事件类别：普通模型调用 / 上下文压缩 / 请求捕获（指纹）。 */
 export type SpendEventKind = "usage" | "compaction" | "capture";
@@ -59,6 +59,14 @@ export interface SpendEvent {
   prefixSnippet?: string;
   /** 片段是否含明文（仅 full 模式为 true）。 */
   containsPlaintext?: boolean;
+  /** 捕获事件的归组键（call site）。 */
+  callSite?: string;
+  /** 与同 call site 上一请求的公共前缀字节数。 */
+  prefixBytes?: number;
+  /** 分叉字节偏移（= prefixBytes）。 */
+  divergenceOffset?: number;
+  /** 分叉点附近的易变内容类型（timestamp / uuid / absolute-path / autoincrement / unknown）。 */
+  divergenceReason?: VolatileReason;
 }
 
 /** 写入事件时的输入（字段可缺省，缺省值由 normalize* 补齐）。 */
@@ -76,6 +84,10 @@ export interface SpendEventInput {
   captureMode?: CaptureMode;
   prefixSnippet?: string;
   containsPlaintext?: boolean;
+  callSite?: string;
+  prefixBytes?: number;
+  divergenceOffset?: number;
+  divergenceReason?: VolatileReason;
 }
 
 /** 单个口径桶的合计。 */
@@ -198,6 +210,16 @@ export function createSpendEvent(input: SpendEventInput): SpendEvent {
     if (input.captureMode !== undefined) event.captureMode = input.captureMode;
     if (typeof input.prefixSnippet === "string") event.prefixSnippet = input.prefixSnippet;
     if (input.containsPlaintext !== undefined) event.containsPlaintext = input.containsPlaintext;
+    if (typeof input.callSite === "string" && input.callSite.length > 0) {
+      event.callSite = input.callSite;
+    }
+    if (typeof input.prefixBytes === "number" && Number.isFinite(input.prefixBytes)) {
+      event.prefixBytes = input.prefixBytes;
+    }
+    if (typeof input.divergenceOffset === "number" && Number.isFinite(input.divergenceOffset)) {
+      event.divergenceOffset = input.divergenceOffset;
+    }
+    if (input.divergenceReason !== undefined) event.divergenceReason = input.divergenceReason;
   }
   return event;
 }

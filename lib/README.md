@@ -10,7 +10,8 @@
 | `collector.ts` | Pi 事件（`message_end` / `session_compact`）→ 账本事件映射 | T-002 |
 | `reconcile.ts` | 与 Pi footer 对账（对账口径合计 = usage + compaction）+ 子代理 / compaction 去重 | T-004 |
 | `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖），tiers 处理 | T-008 |
-| `prefix.ts` | 请求体规范化 + 公共前缀 / 分叉字节偏移 + 易变内容识别 | T-005 / T-006 |
+| `prefix.ts` | 请求体规范化 + 前缀指纹 + **公共前缀 / 分叉字节偏移 / 易变内容分类** | T-005 / T-006 |
+| `callsite.ts` | **call site 归组**（归组键推断三级优先级 + 相邻请求归组 + 内存态前缀追踪器） | T-006 |
 | `attribution.ts` | finding 生成（prefix-drift / cold-start / model-switch 等） | T-007 |
 | `savings.ts` | 节省额公式（按 provider 分实现）+ determined/estimate/potential 三档 | T-009 |
 | `budget.ts` | 预算、阈值、提醒节流 | T-011 |
@@ -43,3 +44,22 @@ T-004 起，`reconcile.ts` 已落地：
   `reconcileTotal()` 是**对账口径**（usage + compaction 合并，与 Pi footer 同口径）。二者互不干扰。
 - `reconcileSessionsFromEvents()` 把账本事件（`SpendEvent[]`）转成对账视图；
   父/子层级关系需由调用方用 `childSessionIds` 或条目标记补充。
+
+T-006 起，`prefix.ts` 增加前缀对比能力、`callsite.ts` 已落地：
+
+- `prefix.ts` 新增（全部纯函数）：
+  - `longestCommonPrefixBytes(a, b)` / `longestCommonPrefixBytesOfBuffers()`：最长公共前缀的 **UTF-8 字节数**；
+  - `findDivergence(prevBytes, currBytes)`：首个差异字节位置（`offset` = `prefixBytes`），一侧是前缀时也能给出；
+  - `analyzePrefix()`：在分叉定位之上判定分叉点附近是否易变内容（**不返回上下文原文**）；
+  - `classifyVolatile(text)`：易变内容分类（`timestamp` / `uuid` / `absolute-path` / `autoincrement` / `unknown`）；
+  - `serializePayloadBytes(payload)`：请求体的**原始**稳定字节（内存里比前缀用，**禁止落盘**）；
+  - `allowsSnippet(mode)`：**只有 `full` 模式允许存内容片段**（hash 只存指纹与不含内容的骨架片段）。
+- `callsite.ts`（无 IO）：
+  - 归组键推断三级优先级（docs/04 §3.1 第 4 步）：① 工具调用名 + id 前缀 → `tool:<name>:<id前8位>`；
+    ② 请求体首 N 字节的稳定骨架 hash → `skeleton:<hash>`；③ 会话内相邻请求的时间聚类 → `time:<桶>`；
+    显式传入 `callSite` 优先。
+  - `groupByCallSite(requests)`：相邻且同键才归到一组。
+  - `CallSiteTracker`：内存态追踪器（**按会话隔离**），给每次请求算出归组键 + 与同 call site 上一请求的
+    `prefixBytes` / 分叉偏移 / 易变分类；只保留最近一次请求的字节串（**含明文，仅内存比较，不落盘**）。
+- 落库字段（`SpendEvent` 可选字段）：`callSite` / `prefixBytes` / `divergenceOffset` / `divergenceReason`；
+  hash 模式下**只**写这些结果，不写任何原文片段。

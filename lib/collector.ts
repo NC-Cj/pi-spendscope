@@ -11,8 +11,18 @@
  */
 import { createHash } from "node:crypto";
 
-import { createSpendEvent, type SpendEvent } from "./ledger.ts";
-import { contentSnippet, hashPrefix, requestHash, type CaptureMode } from "./prefix.ts";
+import {
+  createSpendEvent,
+  type SpendEvent,
+} from "./ledger.ts";
+import {
+  allowsSnippet,
+  contentSnippet,
+  hashPrefix,
+  requestHash,
+  type CaptureMode,
+  type VolatileReason,
+} from "./prefix.ts";
 
 /** Pi 侧 usage 的宽松描述。 */
 export interface LooseUsage {
@@ -175,6 +185,14 @@ export interface CaptureEventInput {
   ts?: string | number;
   provider?: string;
   model?: string;
+  /** 归组键（call site）；归组与分叉推断见 lib/callsite.ts。 */
+  callSite?: string;
+  /** 与同 call site 上一请求的公共前缀字节数。 */
+  prefixBytes?: number;
+  /** 分叉字节偏移（= prefixBytes）。 */
+  divergenceOffset?: number;
+  /** 分叉点附近的易变内容类型。 */
+  divergenceReason?: VolatileReason;
 }
 
 /** 从 payload 里取字符串字段（provider / model），取不到返回 undefined。 */
@@ -193,6 +211,9 @@ function payloadString(payload: unknown, key: string): string | undefined {
  *   骨架不含任何内容 → 账本里不可能出现 prompt 明文，`containsPlaintext` 为 false；
  * - `full` → 允许写归一化后的内容片段，并标记 `containsPlaintext: true`
  *   （供后续 UI 明示「将保留请求体片段」）。
+ *
+ * 片段权限由 `allowsSnippet(mode)` 判定：**只有 full 模式允许存内容片段**。
+ * hash 模式下即使为了算分叉需要原文上下文，也只把**偏移量与易变分类结果**写进账本。
  */
 export function buildCaptureEvent(input: CaptureEventInput): SpendEvent | null {
   const mode = input.mode;
@@ -200,7 +221,7 @@ export function buildCaptureEvent(input: CaptureEventInput): SpendEvent | null {
 
   let snippet = "";
   let containsPlaintext = false;
-  if (mode === "full") {
+  if (allowsSnippet(mode)) {
     const content = contentSnippet(input.payload);
     snippet = content.snippet;
     containsPlaintext = true;
@@ -219,5 +240,9 @@ export function buildCaptureEvent(input: CaptureEventInput): SpendEvent | null {
     captureMode: mode,
     prefixSnippet: snippet,
     containsPlaintext,
+    callSite: input.callSite,
+    prefixBytes: input.prefixBytes,
+    divergenceOffset: input.divergenceOffset,
+    divergenceReason: input.divergenceReason,
   });
 }
