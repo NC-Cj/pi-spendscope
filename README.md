@@ -150,6 +150,44 @@ pi-spendscope · 花费（目录估算）
 - 文案里的金额四舍五入到分（两位小数）；未舍入的精确值保留在 `buildSpendReport` 返回的
   `todayTotal` / `sessionTotal` 字段里（供后续对账任务 T-004 使用）。
 
+## 与 Pi footer 对账（T-004）
+
+### 两个口径：展示分层，对账合并
+
+| 口径 | 用途 | compaction 是否进总额 | 实现 |
+|---|---|---|---|
+| **展示口径**（分层） | `/spend`、状态栏给人看的数字 | **否**，压缩成本单列一行 | `lib/ledger.ts` 的 `aggregate()` |
+| **对账口径**（合并） | 和 Pi footer 比数字 | **是**，总额 = usage + compaction | `lib/reconcile.ts` 的 `reconcileTotal()` / `reconcile()` |
+
+- Pi 的 footer（`footer.js` → `getSessionStats()`）把 usage 条目、assistant 消息、
+  toolResult 用量以及 compaction / branch_summary 的用量**一起**加进 `usageTotals.cost`，
+  所以只有「对账口径」能和 footer 直接比。
+- 两个口径互不干扰：`aggregate()` 的既有语义与测试断言保持不变，
+  对账合计是 `lib/reconcile.ts` 里**新增**的独立函数。
+
+### 去重规则（两条同时生效）
+
+1. **同一 `(sessionId, messageId)` 只计一次** —— 复用 `lib/ledger.ts` 的 `dedupKey`。
+2. **层级归属** —— 子代理成本同时出现在父会话 transcript 与子会话文件，
+   「遍历所有 session 文件求和」会双算。只要父会话 transcript 已经含子代理条目，
+   子会话文件里的同一条目就不再计入。两种判定都实现、都可测：
+   - **条目标记**：父会话条目带 `childSessionId`（它代表的子会话）→ 该子会话条目整体不计；
+     子会话条目带 `parentSessionId`（它归属的父会话）→ 用父会话参与去重键，
+     父会话那份优先（父 transcript 才是 Pi 自己的记账口径）。
+   - **子会话清单**：子会话 id 出现在父会话的 `childSessionIds` 列表里 → 该子会话条目不再计入。
+
+### 对账结果
+
+`lib/reconcile.ts` 是纯函数模块，输入「一组会话的 usage 条目 + Pi footer 显示值」，
+输出：插件算出的总额、footer 值、差额 `delta`、是否在容差内。
+
+- 账本事件（`SpendEvent[]`）可用 `reconcileSessionsFromEvents()` 转成对账视图；
+  父/子层级关系由调用方用 `childSessionIds` 或条目标记补充。
+
+- 容差：`|delta| < 0.01`（USD）判为一致；超出容差时 `status = "mismatch"`，
+  差额在文案里明确报「不一致」，不静默通过。
+- 金额一律「目录估算」口径（`cost.totalFromProvider=false`），不是供应商真实账单。
+
 ## 开发：插件骨架（T-001）
 
 仓库根目录即插件包根目录（`package.json` 的 `name` 为 `pi-spendscope`）：

@@ -8,6 +8,7 @@
 | `spend.ts` | 今日 / 本会话花费汇总与文案格式化（纯函数，可注入「今天」） | T-003 |
 | `ledger-store.ts` | 账本落盘：JSONL 追加 + 路径解析（`PI_SPENDSCOPE_DIR` 可覆盖） | T-002 |
 | `collector.ts` | Pi 事件（`message_end` / `session_compact`）→ 账本事件映射 | T-002 |
+| `reconcile.ts` | 与 Pi footer 对账（对账口径合计 = usage + compaction）+ 子代理 / compaction 去重 | T-004 |
 | `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖），tiers 处理 | T-008 |
 | `prefix.ts` | 请求体规范化 + 公共前缀 / 分叉字节偏移 + 易变内容识别 | T-005 / T-006 |
 | `attribution.ts` | finding 生成（prefix-drift / cold-start / model-switch 等） | T-007 |
@@ -34,3 +35,11 @@ T-003 起，`spend.ts` 已落地：
 
 - `spend.ts`：纯函数（今日/本会话汇总、金额格式化、`/spend` 文案、状态栏文案），无 IO。
 - 「今天」= 本地时区自然日；`buildSpendReport` 接受注入的 `today` 与 `sessionId`，便于单测。
+
+T-004 起，`reconcile.ts` 已落地：
+
+- `reconcile.ts`：纯函数（去重、对账口径合计、与 footer 比对、对账文案），无 IO。
+- 两个口径：`aggregate()` 是**展示口径**（compaction 单列不混进 usage 总额）；
+  `reconcileTotal()` 是**对账口径**（usage + compaction 合并，与 Pi footer 同口径）。二者互不干扰。
+- `reconcileSessionsFromEvents()` 把账本事件（`SpendEvent[]`）转成对账视图；
+  父/子层级关系需由调用方用 `childSessionIds` 或条目标记补充。
