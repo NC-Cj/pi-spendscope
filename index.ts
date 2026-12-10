@@ -29,8 +29,15 @@ import {
 import {
   CAPTURE_COMMAND_DESCRIPTION,
   CAPTURE_COMMAND_NAME,
+  RecentPayloadBuffer,
+  getSharedCaptureState,
   runCaptureCommand,
 } from "./commands/capture.ts";
+import {
+  EXPORT_COMMAND_DESCRIPTION,
+  EXPORT_COMMAND_NAME,
+  runExportCommand,
+} from "./commands/export.ts";
 import {
   RECONCILE_COMMAND_DESCRIPTION,
   RECONCILE_COMMAND_NAME,
@@ -41,6 +48,11 @@ import {
   SPEND_COMMAND_NAME,
   runSpendCommand,
 } from "./commands/spend.ts";
+import {
+  VERIFY_COMMAND_DESCRIPTION,
+  VERIFY_COMMAND_NAME,
+  runVerifyCommand,
+} from "./commands/verify.ts";
 import {
   WASTE_COMMAND_DESCRIPTION,
   WASTE_COMMAND_NAME,
@@ -81,6 +93,14 @@ let captureSeq = 0;
  * 只保留每个 call site 最近一次请求的字节串（含明文，仅内存比较，不落盘）。
  */
 const captureTracker = new CallSiteTracker();
+
+/**
+ * 最近两次请求 payload 的内存缓冲（**只在内存**，不落盘、不进账本）。
+ *
+ * 用途：给 `/capture` 提供「前一次 / 当前一次」请求体，好让回执能显示分叉偏移与
+ * 易变原因。hash 模式下命令层只渲染偏移与原因，绝不回显原文；off 模式直接丢弃。
+ */
+const payloadBuffer = new RecentPayloadBuffer();
 
 /** 当前会话 id（用于去重键的第一段）。 */
 function sessionIdOf(ctx: ExtensionContext): string {
@@ -164,6 +184,8 @@ export default function piSpendscope(pi: ExtensionAPI): void {
       const mode = resolveCaptureMode(process.env);
       if (mode === "off") return;
       const payload = event?.payload;
+      // 留存最近两次请求体（仅内存）：`/capture` 用它算分叉偏移。
+      payloadBuffer.push(payload);
       // messageId 只需唯一：时间戳 + 进程内序号（同一毫秒内的重复请求也不撞键）。
       const messageId = `cap:${Date.now().toString(36)}:${captureSeq++}`;
       // 归组 + 分叉：hash 模式下只把偏移量与易变分类结果写进账本，不写原文。
@@ -249,7 +271,14 @@ export default function piSpendscope(pi: ExtensionAPI): void {
   registerUniqueCommand(CAPTURE_COMMAND_NAME, {
     description: CAPTURE_COMMAND_DESCRIPTION,
     handler: async (args: string, ctx: ExtensionCommandContext) => {
-      runCaptureCommand({ args, env: process.env, ui: ctx.ui });
+      runCaptureCommand({
+        args,
+        env: process.env,
+        state: getSharedCaptureState(process.env),
+        // 惰性注入「最近两次 payload」：回执那一刻才求值，避免固化过期快照。
+        payloadSource: () => payloadBuffer.recent(),
+        ui: ctx.ui,
+      });
     },
   });
 
@@ -257,6 +286,32 @@ export default function piSpendscope(pi: ExtensionAPI): void {
     description: RECONCILE_COMMAND_DESCRIPTION,
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       runReconcileCommand({ cwd: ctx.cwd, env: process.env, ui: ctx.ui });
+    },
+  });
+
+  registerUniqueCommand(EXPORT_COMMAND_NAME, {
+    description: EXPORT_COMMAND_DESCRIPTION,
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      runExportCommand({
+        cwd: ctx.cwd,
+        env: process.env,
+        args,
+        sessionManager: ctx.sessionManager,
+        ui: ctx.ui,
+      });
+    },
+  });
+
+  registerUniqueCommand(VERIFY_COMMAND_NAME, {
+    description: VERIFY_COMMAND_DESCRIPTION,
+    handler: async (args: string, ctx: ExtensionCommandContext) => {
+      runVerifyCommand({
+        cwd: ctx.cwd,
+        env: process.env,
+        args,
+        sessionManager: ctx.sessionManager,
+        ui: ctx.ui,
+      });
     },
   });
 }

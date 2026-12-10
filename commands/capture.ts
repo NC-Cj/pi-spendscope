@@ -14,6 +14,14 @@
  *
  * 本文件只做 IO 与 Pi 交互（读写环境变量持久化 + notify 输出）；
  * 模式解析 / 文案 / 分叉上下文渲染都在纯函数里，便于直接单测。
+ *
+ * 【前后 payload 的输入契约（T-020）】
+ * 命令层**不自己抓**请求体：谁想展示分叉上下文，必须由调用方（接线层 `index.ts`）
+ * 把「前一次 / 当前一次」的 payload 送进来。两条等价入口：
+ * - 静态注入：`CaptureCommandContext.prevPayload` / `.currPayload`；
+ * - 惰性注入：`CaptureCommandContext.payloadSource`（每次回执时求值一次），
+ *   接线层可用 `RecentPayloadBuffer` 持有最近两次 payload 并回传 `() => buffer.recent()`。
+ * 只有**两次都拿到**才会渲染分叉偏移；缺任一侧或都没给时走「无分叉上下文」分支，不报错。
  */
 import {
   CAPTURE_MODES,
@@ -140,6 +148,116 @@ export function renderInvalidCaptureModeText(input: string): string {
   );
 }
 
+/**
+ * 前后两次请求 payload（由调用方注入；命令层不自己抓）。
+ *
+ * 两侧都可能缺失：只有一侧时无法比较分叉，回执会说明「缺少对照」而不是给出偏移。
+ */
+export interface CapturePayloadPair {
+  /** 前一次请求 payload。 */
+  prev?: unknown;
+  /** 当前一次请求 payload。 */
+  curr?: unknown;
+}
+
+/**
+ * payload 来源：静态对子，或每次求值一次的惰性 getter。
+ *
+ * 惰性形式让接线层在**回执那一刻**才取「最近两次」，
+ * 避免命令注册时就固化一份会过期的快照。
+ */
+export type CapturePayloadSource =
+  | CapturePayloadPair
+  | (() => CapturePayloadPair | undefined)
+  | undefined;
+
+/** 内存态 payload 缓冲的选项。 */
+export interface RecentPayloadBufferOptions {
+  /**
+   * 当前捕获模式（用于决定是否在内存里留存 payload）。
+   * 缺省按 `process.env` 解析；`off` 模式不留存任何 payload。
+   */
+  mode?: () => CaptureMode;
+}
+
+/**
+ * 最近两次请求 payload 的内存缓冲（仅内存，不落盘）。
+ *
+ * 用途：给接线层一个「从哪儿拿」的落点 ——
+ * 捕获钩子里 `buffer.push(payload)`，命令回执时 `payloadSource: () => buffer.recent()`。
+ *
+ * 安全口径：
+ * - 只在内存里保留最近两次 payload（明文），**不写文件、不进账本**；
+ * - `off` 模式直接丢弃（连内存都不留）；
+ * - `clear()` 可在切会话 / 结束时清空。
+ */
+export class RecentPayloadBuffer {
+  private readonly mode: () => CaptureMode;
+  private readonly items: unknown[] = [];
+
+  constructor(options: RecentPayloadBufferOptions = {}) {
+    this.mode = options.mode ?? ((): CaptureMode => resolveCaptureMode(process.env));
+  }
+
+  /** 记一次请求 payload（`off` 模式不留存）。 */
+  push = (payload: unknown): void => {
+    if (this.mode() === "off") return;
+    this.items.push(payload);
+    while (this.items.length > 2) this.items.shift();
+  };
+
+  /** 取最近两次 payload（先旧后新；不足两次时缺失的那一侧不出现）。 */
+  recent = (): CapturePayloadPair => {
+    const pair: CapturePayloadPair = {};
+    if (this.items.length >= 2) pair.prev = this.items[this.items.length - 2];
+    if (this.items.length >= 1) pair.curr = this.items[this.items.length - 1];
+    return pair;
+  };
+
+  /** 是否已经攒够可比较的两次 payload。 */
+  hasPair = (): boolean => {
+    return this.items.length >= 2;
+  };
+
+  /** 清空缓冲。 */
+  clear = (): void => {
+    this.items.length = 0;
+  };
+}
+
+/** 把两个可能缺失的 payload 规整成对子（`undefined` 表示缺失）。 */
+function toPayloadPair(prev: unknown, curr: unknown): CapturePayloadPair {
+  const pair: CapturePayloadPair = {};
+  if (prev !== undefined) pair.prev = prev;
+  if (curr !== undefined) pair.curr = curr;
+  return pair;
+}
+
+/**
+ * 解析 payload 来源 → 规整后的对子。
+ *
+ * 优先级：`source` 里有的字段优先，缺失时回落到 `fallback`（静态注入的那一对）。
+ * getter 抛错时按「没有 payload」处理（命令层不因接线层异常而崩）。
+ */
+export function resolveCapturePayloads(
+  source?: CapturePayloadSource,
+  fallback: CapturePayloadPair = {},
+): CapturePayloadPair {
+  let provided: CapturePayloadPair = {};
+  if (typeof source === "function") {
+    try {
+      provided = source() ?? {};
+    } catch {
+      provided = {};
+    }
+  } else if (source !== undefined) {
+    provided = source;
+  }
+  const prev = provided.prev !== undefined ? provided.prev : fallback.prev;
+  const curr = provided.curr !== undefined ? provided.curr : fallback.curr;
+  return toPayloadPair(prev, curr);
+}
+
 /** 分叉上下文渲染参数。 */
 export interface DivergenceContextOptions {
   /** 当前捕获模式（决定是否允许显示片段）；缺省 `hash`（不显示任何明文）。 */
@@ -161,32 +279,49 @@ export function renderDivergenceContext(
   options: DivergenceContextOptions = {},
 ): string {
   const mode = options.mode ?? DEFAULT_CAPTURE_MODE;
-  const analysis = analyzePrefix(serializePayloadBytes(prev), serializePayloadBytes(curr));
   const lines: string[] = [];
+  const comparable = prev !== undefined && curr !== undefined;
 
-  if (analysis.identical) {
-    lines.push("分叉上下文：两次请求完全一致（公共前缀 = 全长），无分叉。");
+  // 缺一侧就无法比较：只说明缺什么，不给偏移（也不泄露任何内容）。
+  if (!comparable) {
+    const missing = prev === undefined && curr === undefined
+      ? "未注入请求 payload"
+      : prev === undefined
+        ? "未注入前一次请求 payload"
+        : "未注入当前请求 payload";
+    lines.push(`分叉上下文：${missing}，无法比较分叉。`);
   } else {
-    lines.push(
-      `分叉上下文：分叉偏移 ${analysis.offset} 字节（公共前缀 ${analysis.prefixBytes} 字节）。`,
-    );
-    lines.push(
-      analysis.volatile
-        ? `易变内容：是（${analysis.reason ?? "unknown"}）`
-        : "易变内容：否（内容性差异，不是易变字段）",
-    );
+    const analysis = analyzePrefix(serializePayloadBytes(prev), serializePayloadBytes(curr));
+    if (analysis.identical) {
+      lines.push("分叉上下文：两次请求完全一致（公共前缀 = 全长），无分叉。");
+    } else {
+      lines.push(
+        `分叉上下文：分叉偏移 ${analysis.offset} 字节（公共前缀 ${analysis.prefixBytes} 字节）。`,
+      );
+      lines.push(
+        analysis.volatile
+          ? `易变内容：是（${analysis.reason ?? "unknown"}）`
+          : "易变内容：否（内容性差异，不是易变字段）",
+      );
+    }
   }
 
   if (allowsSnippet(mode)) {
-    const content = contentSnippet(curr, options.maxBytes);
-    const tail = content.truncated ? "…" : "";
-    lines.push(
-      `请求体片段（归一化内容，containsPlaintext=true，${content.bytes} 字节）：${content.snippet}${tail}`,
-    );
+    if (curr === undefined) {
+      lines.push("请求体片段：缺少当前请求 payload，不显示。");
+    } else {
+      const content = contentSnippet(curr, options.maxBytes);
+      const tail = content.truncated ? "…" : "";
+      lines.push(
+        `请求体片段（归一化内容，containsPlaintext=true，${content.bytes} 字节）：${content.snippet}${tail}`,
+      );
+    }
   } else if (mode === "off") {
     lines.push("请求体片段：off 模式不捕获，不显示。");
-  } else {
+  } else if (comparable) {
     lines.push("请求体片段：hash 模式不显示（只输出偏移与易变原因）。");
+  } else {
+    lines.push("请求体片段：hash 模式不显示明文片段（缺少对照，无法比较分叉）。");
   }
 
   return lines.join("\n");
@@ -204,6 +339,13 @@ export interface CaptureCommandInput {
   prevPayload?: unknown;
   /** 当前请求 payload（用于分叉上下文展示；缺省则不展示）。 */
   currPayload?: unknown;
+  /**
+   * payload 来源（惰性注入；与 `prevPayload` / `currPayload` 二选一或叠加）。
+   *
+   * 命令层不自己抓请求体：由接线层提供「前一次 / 当前一次」的 payload。
+   * 每次回执求值一次，便于接线层用 `RecentPayloadBuffer` 持最近两次。
+   */
+  payloadSource?: CapturePayloadSource;
 }
 
 /** 命令核心逻辑的结果。 */
@@ -228,10 +370,10 @@ export function resolveCaptureCommand(input: CaptureCommandInput): CaptureComman
   // 不带参数：保持当前模式（默认 hash），只回报当前状态。
   if (raw.length === 0) {
     const mode = getCaptureMode(state);
-    const text =
+    const base =
       `pi-spendscope：捕获模式未变更，当前为 ${mode}。${renderCaptureModeText(mode)}` +
       `可用模式：${CAPTURE_MODE_VALUES.join(" / ")}。`;
-    return { mode, ok: true, text };
+    return { mode, ok: true, text: withDivergence(base, input, mode) };
   }
 
   const parsed = parseCaptureMode(raw);
@@ -250,8 +392,13 @@ export function resolveCaptureCommand(input: CaptureCommandInput): CaptureComman
 
 /** 有分叉上下文时追加一段。 */
 function withDivergence(text: string, input: CaptureCommandInput, mode: CaptureMode): string {
-  if (input.prevPayload === undefined && input.currPayload === undefined) return text;
-  return `${text}\n${renderDivergenceContext(input.prevPayload, input.currPayload, { mode })}`;
+  const pair = resolveCapturePayloads(input.payloadSource, {
+    prev: input.prevPayload,
+    curr: input.currPayload,
+  });
+  // 两侧都没有 → 不追加任何分叉上下文（命令层不自己去找 payload）。
+  if (pair.prev === undefined && pair.curr === undefined) return text;
+  return `${text}\n${renderDivergenceContext(pair.prev, pair.curr, { mode })}`;
 }
 
 /** 命令运行所需的最小上下文（宿主真实类型更宽，这里只声明用到的部分）。 */
@@ -266,6 +413,13 @@ export interface CaptureCommandContext {
   prevPayload?: unknown;
   /** 当前请求 payload（可选，用于分叉上下文展示）。 */
   currPayload?: unknown;
+  /**
+   * payload 来源（可选，惰性注入）。
+   *
+   * 接线层（`index.ts`）用它把「最近两次请求 payload」交给命令层；
+   * 命令层只负责渲染，不自己抓请求体。
+   */
+  payloadSource?: CapturePayloadSource;
   ui?: { notify?: (message: string, type?: "info" | "warning" | "error") => void };
 }
 
@@ -297,6 +451,7 @@ export function runCaptureCommand(ctx: CaptureCommandContext): string {
     persist: env,
     prevPayload: ctx.prevPayload,
     currPayload: ctx.currPayload,
+    payloadSource: ctx.payloadSource,
   });
 
   try {

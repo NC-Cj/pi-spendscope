@@ -10,6 +10,7 @@ import {
   CAPTURE_COMMAND_DESCRIPTION,
   CAPTURE_COMMAND_NAME,
   CAPTURE_MODE_VALUES,
+  RecentPayloadBuffer,
   createCaptureState,
   getCaptureMode,
   getSharedCaptureState,
@@ -19,6 +20,7 @@ import {
   renderInvalidCaptureModeText,
   resetSharedCaptureState,
   resolveCaptureCommand,
+  resolveCapturePayloads,
   runCaptureCommand,
   setCaptureMode,
   type CaptureState,
@@ -213,4 +215,201 @@ test("共享状态：进程内多次调用复用同一状态，可重置", () =>
   assert.equal(getCaptureMode(getSharedCaptureState(env)), "off");
   resetSharedCaptureState();
   assert.equal(getCaptureMode(getSharedCaptureState({})), "hash");
+});
+
+/* ------------------------------------------------------------------ *
+ * T-020：命令层接受前后 payload（接线契约）
+ * ------------------------------------------------------------------ */
+
+test("命令层注入前后 payload：回执含分叉偏移与 timestamp 易变原因", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "hash",
+    state,
+    prevPayload: PREV_PAYLOAD,
+    currPayload: CURR_PAYLOAD,
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(result.text.includes("分叉偏移"), `回执缺少分叉偏移：${result.text}`);
+  assert.ok(result.text.includes("字节"), `回执缺少偏移字节数：${result.text}`);
+  assert.ok(result.text.includes("timestamp"), `回执缺少易变原因 timestamp：${result.text}`);
+});
+
+test("命令层 hash 模式回执不含任何明文片段", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "hash",
+    state,
+    prevPayload: PREV_PAYLOAD,
+    currPayload: CURR_PAYLOAD,
+  });
+
+  assert.ok(!result.text.includes(SECRET), `hash 模式回执泄露明文：${result.text}`);
+  assert.ok(result.text.includes("hash 模式不显示"), `hash 模式未说明不显示片段：${result.text}`);
+});
+
+test("命令层 full 模式回执含归一化片段并标注 containsPlaintext", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "full",
+    state,
+    prevPayload: PREV_PAYLOAD,
+    currPayload: CURR_PAYLOAD,
+  });
+
+  assert.ok(result.text.includes(SECRET), `full 模式回执未显示片段：${result.text}`);
+  assert.ok(
+    result.text.includes("containsPlaintext=true"),
+    `full 模式回执未标注 containsPlaintext：${result.text}`,
+  );
+});
+
+test("命令层未注入 payload：不报错、不出现分叉上下文", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({ args: "hash", state });
+
+  assert.equal(result.ok, true);
+  assert.ok(!result.text.includes("分叉上下文"), `未注入 payload 却出现了分叉上下文：${result.text}`);
+  assert.ok(!result.text.includes(SECRET), result.text);
+});
+
+test("命令层只注入一侧 payload：说明缺少对照，不给偏移也不给明文", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "hash",
+    state,
+    currPayload: CURR_PAYLOAD,
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(result.text.includes("未注入前一次请求 payload"), result.text);
+  assert.ok(!result.text.includes("分叉偏移"), `缺一侧时不应给偏移：${result.text}`);
+  assert.ok(!result.text.includes(SECRET), result.text);
+});
+
+test("命令层无参数（查看模式）同样能显示分叉上下文", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "",
+    state,
+    prevPayload: PREV_PAYLOAD,
+    currPayload: CURR_PAYLOAD,
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(result.text.includes("分叉偏移"), `查看模式回执缺少分叉偏移：${result.text}`);
+  assert.ok(result.text.includes("timestamp"), result.text);
+  assert.ok(!result.text.includes(SECRET), result.text);
+});
+
+test("接线层惰性注入 payloadSource：回执按当前时刻取到的 payload 渲染", () => {
+  const state = createCaptureState({ env: {} });
+  let calls = 0;
+  const result = resolveCaptureCommand({
+    args: "hash",
+    state,
+    payloadSource: () => {
+      calls += 1;
+      return { prev: PREV_PAYLOAD, curr: CURR_PAYLOAD };
+    },
+  });
+
+  assert.equal(calls, 1, "payloadSource 应在回执时求值一次");
+  assert.ok(result.text.includes("分叉偏移"), result.text);
+  assert.ok(result.text.includes("timestamp"), result.text);
+  assert.ok(!result.text.includes(SECRET), result.text);
+});
+
+test("payloadSource 抛错时不崩，按无 payload 处理", () => {
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "hash",
+    state,
+    payloadSource: () => {
+      throw new Error("boom");
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.ok(!result.text.includes("分叉上下文"), result.text);
+});
+
+test("命令薄壳：ctx.payloadSource 透传到回执（notify 同步）", () => {
+  const env: Record<string, string | undefined> = {};
+  const notified: Array<{ text: string; type?: string }> = [];
+  const state = createCaptureState({ env });
+
+  const text = runCaptureCommand({
+    args: "hash",
+    env,
+    state,
+    payloadSource: () => ({ prev: PREV_PAYLOAD, curr: CURR_PAYLOAD }),
+    ui: { notify: (message: string, type?: string) => notified.push({ text: message, type }) },
+  });
+
+  assert.equal(notified.length, 1);
+  assert.equal(notified[0].text, text);
+  assert.ok(text.includes("分叉偏移"), text);
+  assert.ok(text.includes("timestamp"), text);
+  assert.ok(!text.includes(SECRET), text);
+});
+
+test("resolveCapturePayloads：静态对子 / 惰性 getter / 抛错 / 回落优先级", () => {
+  assert.deepEqual(resolveCapturePayloads({ prev: 1, curr: 2 }), { prev: 1, curr: 2 });
+  assert.deepEqual(resolveCapturePayloads(() => ({ prev: 3, curr: 4 })), { prev: 3, curr: 4 });
+  assert.deepEqual(resolveCapturePayloads(undefined), {});
+  assert.deepEqual(resolveCapturePayloads(() => undefined), {});
+  assert.deepEqual(resolveCapturePayloads(() => { throw new Error("x"); }), {});
+
+  // source 里缺的字段回落到 fallback。
+  assert.deepEqual(
+    resolveCapturePayloads({ curr: 2 }, { prev: 1, curr: 9 }),
+    { prev: 1, curr: 2 },
+  );
+});
+
+test("RecentPayloadBuffer：只保留最近两次 payload", () => {
+  const buffer = new RecentPayloadBuffer({ mode: () => "hash" });
+  assert.equal(buffer.hasPair(), false);
+
+  buffer.push({ n: 1 });
+  assert.equal(buffer.hasPair(), false);
+  assert.deepEqual(buffer.recent(), { curr: { n: 1 } });
+
+  buffer.push({ n: 2 });
+  assert.equal(buffer.hasPair(), true);
+  assert.deepEqual(buffer.recent(), { prev: { n: 1 }, curr: { n: 2 } });
+
+  buffer.push({ n: 3 });
+  assert.deepEqual(buffer.recent(), { prev: { n: 2 }, curr: { n: 3 } });
+
+  buffer.clear();
+  assert.equal(buffer.hasPair(), false);
+  assert.deepEqual(buffer.recent(), {});
+});
+
+test("RecentPayloadBuffer：off 模式不留存任何 payload", () => {
+  const buffer = new RecentPayloadBuffer({ mode: () => "off" });
+  buffer.push({ n: 1 });
+  buffer.push({ n: 2 });
+  assert.equal(buffer.hasPair(), false);
+  assert.deepEqual(buffer.recent(), {});
+});
+
+test("RecentPayloadBuffer + payloadSource：接线后 /capture 能显示分叉上下文", () => {
+  const buffer = new RecentPayloadBuffer({ mode: () => "hash" });
+  buffer.push(PREV_PAYLOAD);
+  buffer.push(CURR_PAYLOAD);
+
+  const state = createCaptureState({ env: {} });
+  const result = resolveCaptureCommand({
+    args: "hash",
+    state,
+    payloadSource: () => buffer.recent(),
+  });
+
+  assert.ok(result.text.includes("分叉偏移"), result.text);
+  assert.ok(result.text.includes("timestamp"), result.text);
+  assert.ok(!result.text.includes(SECRET), result.text);
 });

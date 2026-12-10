@@ -13,6 +13,12 @@
  *
  * 【默认不阻断】本模块默认路径**只产出提醒文案**，绝不产出取消 / 中断 / 挂起请求的语义；
  * `enforce` 属于显式 opt-in（见 ASSUMPTIONS），默认 `false`。
+ *
+ * 【月度外推】`projectMonthlySpend` 是纯函数：按观测窗口的日均外推本月金额，
+ * 并打印外推倍数（如 `×31 based on 6 days observed`）；观测天数 < 1 时**不外推**。
+ *
+ * 【enforce 显式开关】本模块提供 enforce 的**参数解析 / 环境变量读取 / 回执文案**；
+ * 开关本身的二次确认状态机在 commands/budget.ts（进程内状态）。
  */
 import { COST_BASIS_LABEL, formatUsd, localDayKey } from "./spend.ts";
 
@@ -279,6 +285,17 @@ export interface BudgetReportOptions {
   projectedUsd?: number;
   /** 外推所依据的观测天数。 */
   observedDays?: number;
+  /** 日均金额（USD，目录估算）；给了就多一行。 */
+  dailyAverageUsd?: number;
+  /** 外推依据文本（如 `×31 based on 6 days observed`）。 */
+  projectionBasisText?: string;
+  /** 外推不可用时的说明（如「观测数据不足，暂不外推」）。 */
+  projectionNote?: string;
+  /**
+   * enforce 是否开启（默认 false = 只提醒不阻断）。
+   * 只影响「已超限」状态行的措辞：开启时说明「记录并提示拦截」。
+   */
+  enforce?: boolean;
 }
 
 /**
@@ -305,12 +322,30 @@ export function formatBudgetReport(
     lines.push(`超额：${formatUsd(evaluation.overspentUsd)}`);
   }
 
+  const enforce = options.enforce === true;
+
   if (evaluation.level === "ok") {
     lines.push(`状态：正常（低于 ${formatPercent(evaluation.warnRatio)} 提醒阈值）`);
   } else if (evaluation.level === "warn") {
     lines.push(`状态：已达 ${formatPercent(evaluation.warnRatio)} 提醒阈值（只提醒，不阻断请求）`);
   } else {
-    lines.push(`状态：已超限（${formatPercent(EXCEEDED_RATIO)} 以上，只提醒，不阻断请求）`);
+    lines.push(
+      enforce
+        ? `状态：已超限（${formatPercent(EXCEEDED_RATIO)} 以上；enforce 已开启：记录并提示拦截，` +
+          `插件不接管 Pi 请求流）`
+        : `状态：已超限（${formatPercent(EXCEEDED_RATIO)} 以上，只提醒，不阻断请求）`,
+    );
+  }
+
+  if (
+    typeof options.dailyAverageUsd === "number" &&
+    Number.isFinite(options.dailyAverageUsd)
+  ) {
+    const observed =
+      typeof options.observedDays === "number" && Number.isFinite(options.observedDays)
+        ? `（${options.observedDays} 天观测）`
+        : "";
+    lines.push(`日均：${formatUsd(options.dailyAverageUsd)}${observed}`);
   }
 
   if (typeof options.projectedUsd === "number" && Number.isFinite(options.projectedUsd)) {
@@ -319,6 +354,14 @@ export function formatBudgetReport(
         ? `（基于 ${options.observedDays} 天观测）`
         : "";
     lines.push(`外推：${formatUsd(options.projectedUsd)}${days}`);
+  }
+
+  if (typeof options.projectionBasisText === "string" && options.projectionBasisText.length > 0) {
+    lines.push(`外推倍数：${options.projectionBasisText}`);
+  }
+
+  if (typeof options.projectionNote === "string" && options.projectionNote.length > 0) {
+    lines.push(options.projectionNote);
   }
 
   return lines.join("\n");
@@ -337,4 +380,163 @@ export function budgetNotifyType(level: BudgetLevel): "info" | "warning" | "erro
     default:
       return "info";
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * 月度外推（按观测窗口日均外推 + 打印外推倍数）
+ * ------------------------------------------------------------------ */
+
+/** 本月天数的默认值（调用方应传入所在自然月的实际天数）。 */
+export const DEFAULT_DAYS_IN_MONTH = 31;
+
+/** 观测数据不足（观测天数 < 1）时的文案：不外推。 */
+export const PROJECTION_INSUFFICIENT_TEXT = "观测数据不足，暂不外推";
+
+/** 月度外推入参。 */
+export interface MonthlyProjectionInput {
+  /** 每个观测日的花费（USD，目录估算）。 */
+  observedDailyTotals: readonly number[];
+  /** 观测天数（≥ 1 才外推）。 */
+  daysObserved: number;
+  /** 本月天数（默认 31）。 */
+  daysInMonth?: number;
+}
+
+/** 月度外推结果。 */
+export interface MonthlyProjection {
+  /** 日均花费（USD，目录估算）= 观测总额 / 观测天数。 */
+  dailyAverage: number;
+  /** 外推月度金额（USD，目录估算）= 日均 × `multiplier`。 */
+  projectedMonthly: number;
+  /** 外推倍数 = 本月天数（日均 × 该倍数 = 月度外推；如 31）。 */
+  multiplier: number;
+  /** 观测天数。 */
+  daysObserved: number;
+  /** 外推依据文本：`×31 based on 6 days observed`。 */
+  basisText: string;
+}
+
+/**
+ * 月度外推（纯函数）。
+ *
+ * - `dailyAverage` = 观测日总额 / 观测天数（金额口径：目录估算）。
+ * - `projectedMonthly` = 日均 × 本月天数。
+ * - `basisText` 形如 `×31 based on 6 days observed`（必须打印外推倍数）。
+ * - **观测天数 < 1 时不外推**：返回 `null`，由调用方给出
+ *   「观测数据不足，暂不外推」的文案。
+ */
+export function projectMonthlySpend(
+  input: MonthlyProjectionInput,
+): MonthlyProjection | null {
+  const daysObserved = Math.floor(toFiniteNumber(input.daysObserved));
+  if (daysObserved < 1) return null;
+
+  const rawMonthDays = Math.floor(toFiniteNumber(input.daysInMonth ?? DEFAULT_DAYS_IN_MONTH));
+  const multiplier = rawMonthDays >= 1 ? rawMonthDays : DEFAULT_DAYS_IN_MONTH;
+
+  const totals = Array.isArray(input.observedDailyTotals) ? input.observedDailyTotals : [];
+  let observedTotal = 0;
+  for (const value of totals) {
+    observedTotal += Math.max(0, toFiniteNumber(value));
+  }
+
+  const dailyAverage = observedTotal / daysObserved;
+
+  return {
+    dailyAverage,
+    projectedMonthly: dailyAverage * multiplier,
+    multiplier,
+    daysObserved,
+    basisText: `×${multiplier} based on ${daysObserved} days observed`,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * enforce 显式开关（默认关闭；开启需二次确认）
+ * ------------------------------------------------------------------ */
+
+/**
+ * enforce 开关的环境变量名（**只读**）。
+ *
+ * 插件不写 `~/.pi/agent/` 下任何文件（AGENTS.md 禁止改 settings.json）；
+ * 跨进程持久化由用户自行设置该环境变量，进程内状态见 commands/budget.ts。
+ */
+export const BUDGET_ENFORCE_ENV = "PI_SPENDSCOPE_BUDGET_ENFORCE";
+
+/** `/budget enforce on` 第一次执行时的确认提示（开启需二次确认）。 */
+export const ENFORCE_CONFIRMATION_PROMPT =
+  "将启用 enforce（超限将阻断后续请求），请再执行一次 `/budget enforce on` 确认";
+
+/** enforce 开关动作。 */
+export type EnforceToggleAction = "on" | "off";
+
+/** `/budget enforce` 的参数解析结果。 */
+export type EnforceToggleParse =
+  | { action: EnforceToggleAction; invalid?: undefined }
+  | { action?: undefined; invalid: true };
+
+/**
+ * 解析 `/budget enforce on|off` 的参数。
+ *
+ * 接受 `on` / `off`（以及 `1` / `0` / `true` / `false` / `enable` / `disable` / `开` / `关`）；
+ * 空串或无法识别 → `invalid`（由调用方给用法提示，不抛错）。
+ */
+export function parseEnforceToggle(input: string | undefined): EnforceToggleParse {
+  const raw = typeof input === "string" ? input.trim().toLowerCase() : "";
+  if (raw.length === 0) return { invalid: true };
+  if (["on", "enable", "enabled", "1", "true", "yes", "开", "开启"].includes(raw)) {
+    return { action: "on" };
+  }
+  if (["off", "disable", "disabled", "0", "false", "no", "关", "关闭"].includes(raw)) {
+    return { action: "off" };
+  }
+  return { invalid: true };
+}
+
+/** 环境变量里的 enforce 是否为开启（`1` / `true` / `on` / `yes`）。 */
+export function isEnforceEnabledInEnv(
+  env: Record<string, string | undefined> | undefined,
+): boolean {
+  const raw = env?.[BUDGET_ENFORCE_ENV];
+  if (typeof raw !== "string") return false;
+  const value = raw.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "on" || value === "yes";
+}
+
+/** enforce 命中时的回执。 */
+export interface EnforceNotice {
+  /** 是否命中 enforce（enforce 开启且已超限）。 */
+  triggered: boolean;
+  /** 回执文案；未命中时为空串。 */
+  text: string;
+}
+
+/** 预算键对应的周期中文名（文案用）。 */
+function budgetKeyLabel(budgetKey: string): string {
+  if (budgetKey.startsWith("month:")) return "本月";
+  if (budgetKey.startsWith("day:")) return "今日";
+  return "当前周期";
+}
+
+/**
+ * enforce 命中时的回执文案。
+ *
+ * 口径纪律：文案中的「本次请求被拦截」是**插件的拦截判定**；
+ * 插件不接管 Pi 的请求发送（不中断请求流），因此同时如实说明
+ * 「已记录超限并提示」，不吹嘘已真正阻断请求。
+ */
+export function buildEnforceNotice(
+  evaluation: BudgetEvaluation,
+  enforce: boolean,
+): EnforceNotice {
+  if (!enforce || evaluation.level !== "exceeded") return { triggered: false, text: "" };
+
+  const label = budgetKeyLabel(evaluation.budgetKey);
+  const text =
+    `enforce：本次请求被拦截（${label}已用 ${formatUsd(evaluation.spentUsd)} / ` +
+    `${formatUsd(evaluation.limitUsd)}，超额 ${formatUsd(evaluation.overspentUsd)}，` +
+    `${COST_BASIS_LABEL}）。已记录超限并提示：pi-spendscope 不接管 Pi 的请求发送，` +
+    `真正的请求中断需由 Pi 侧执行。`;
+
+  return { triggered: true, text };
 }

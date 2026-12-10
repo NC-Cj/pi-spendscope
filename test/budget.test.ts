@@ -1,23 +1,42 @@
 /**
  * T-011 预算护栏自检：80%/100% 阈值、提醒节流、默认不阻断。
+ * T-022 增量：月度外推（外推倍数）+ enforce 显式开关（二次确认）。
  * 运行：node --test test/budget.test.ts
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 import {
+  BUDGET_ENFORCE_ENV,
   DEFAULT_WARN_RATIO,
+  PROJECTION_INSUFFICIENT_TEXT,
   budgetNotifyType,
+  buildEnforceNotice,
   createBudgetState,
   dailyBudgetKey,
   evaluateAndUpdateBudget,
   evaluateBudget,
   formatBudgetReport,
+  isEnforceEnabledInEnv,
   monthlyBudgetKey,
   notificationKey,
+  parseEnforceToggle,
+  projectMonthlySpend,
   updateBudgetState,
   type BudgetState,
 } from "../lib/budget.ts";
+import {
+  collectBudgetReport,
+  isBudgetEnforceEnabled,
+  parseBudgetCommandArgs,
+  resetBudgetEnforceState,
+  resetBudgetNotifyState,
+  runBudgetCommand,
+} from "../commands/budget.ts";
+import { createSpendEvent, type SpendEvent } from "../lib/ledger.ts";
 
 /** 固定日期：本地时区 2026-12-11 中午（用于预算键断言）。 */
 const DAY = new Date(2026, 11, 11, 12, 0, 0);
@@ -229,4 +248,262 @@ test("updateBudgetState 不修改入参状态", () => {
   assert.deepEqual(state, { notifiedKeys: [] });
   assert.equal(next.lastNotifiedKey, notificationKey(KEY, "warn"));
   assert.deepEqual(next.notifiedKeys, [notificationKey(KEY, "warn")]);
+});
+
+/* ------------------------------------------------------------------ *
+ * T-022：月度外推 + enforce 显式开关
+ * ------------------------------------------------------------------ */
+
+/** 本月内的 6 个观测日（本地时间构造，避免时区偏移把事件挪到别的自然日）。 */
+function monthEvent(day: number, total: number): SpendEvent {
+  return createSpendEvent({
+    kind: "usage",
+    sessionId: "s-budget",
+    messageId: `m-${day}`,
+    ts: new Date(2026, 11, day, 12, 0, 0).toISOString(),
+    provider: "test-provider",
+    model: "test-model",
+    cost: { total, totalFromProvider: false },
+  });
+}
+
+/** 临时工作目录（避免读到仓库里的真实账本）。 */
+function tempCwd(): string {
+  return mkdtempSync(path.join(tmpdir(), "spendscope-budget-"));
+}
+
+/** 往临时账本文件写事件（JSONL）。 */
+function writeLedger(cwd: string, events: readonly SpendEvent[]): void {
+  const dir = path.join(cwd, ".pi", "spendscope");
+  mkdirSync(dir, { recursive: true });
+  const body = events.map((event) => JSON.stringify(event)).join("\n");
+  writeFileSync(path.join(dir, "ledger.jsonl"), `${body}\n`, "utf-8");
+}
+
+/** 收集 ui.notify 调用记录。 */
+function notifyRecorder(): {
+  notifications: { message: string; type?: string }[];
+  notify: (message: string, type?: "info" | "warning" | "error") => void;
+} {
+  const notifications: { message: string; type?: string }[] = [];
+  return {
+    notifications,
+    notify: (message: string, type?: "info" | "warning" | "error") => {
+      notifications.push({ message, type });
+    },
+  };
+}
+
+test("月度外推：6 天观测 → 倍数文本 ×31 based on 6 days observed", () => {
+  const projection = projectMonthlySpend({
+    observedDailyTotals: [1, 1, 1, 1, 1, 1],
+    daysObserved: 6,
+    daysInMonth: 31,
+  });
+
+  assert.ok(projection, "观测天数足够时应给出外推结果");
+  assert.equal(projection.daysObserved, 6);
+  assert.equal(projection.dailyAverage, 1);
+  assert.equal(projection.multiplier, 31);
+  assert.equal(projection.projectedMonthly, 31);
+  assert.equal(projection.basisText, "×31 based on 6 days observed");
+  assert.ok(projection.basisText.includes("×31 based on 6 days observed"), projection.basisText);
+});
+
+test("月度外推：日均按观测总额 / 观测天数计算", () => {
+  const projection = projectMonthlySpend({
+    observedDailyTotals: [1, 2, 3, 4, 5, 6],
+    daysObserved: 6,
+    daysInMonth: 31,
+  });
+
+  assert.ok(projection);
+  assert.equal(projection.dailyAverage, 3.5);
+  assert.equal(projection.projectedMonthly, 3.5 * 31);
+  assert.equal(projection.basisText, "×31 based on 6 days observed");
+});
+
+test("月度外推：观测天数不足则不外推（返回 null）", () => {
+  assert.equal(projectMonthlySpend({ observedDailyTotals: [], daysObserved: 0 }), null);
+  assert.equal(projectMonthlySpend({ observedDailyTotals: [1], daysObserved: -1 }), null);
+  assert.equal(projectMonthlySpend({ observedDailyTotals: [], daysObserved: 0.5 }), null);
+});
+
+test("/budget 显示日均 / 观测天数 / 外推月度金额与倍数", () => {
+  const events = [1, 2, 3, 4, 5, 6].map((day) => monthEvent(day, 1));
+  const { report } = collectBudgetReport({
+    cwd: tempCwd(),
+    env: {},
+    today: DAY,
+    events,
+  });
+
+  assert.ok(report.text.includes("日均：$1.00（6 天观测）"), report.text);
+  assert.ok(report.text.includes("外推：$31.00（基于 6 天观测）"), report.text);
+  assert.ok(report.text.includes("外推倍数：×31 based on 6 days observed"), report.text);
+
+  const monthly = report.periods.find((item) => item.period === "monthly");
+  assert.ok(monthly);
+  assert.equal(monthly.projection?.daysObserved, 6);
+  assert.equal(monthly.projection?.multiplier, 31);
+  assert.equal(monthly.spentUsd, 6);
+});
+
+test("/budget 观测数据不足时不外推并给出说明", () => {
+  const { report } = collectBudgetReport({
+    cwd: tempCwd(),
+    env: {},
+    today: DAY,
+    events: [],
+  });
+
+  assert.ok(report.text.includes(PROJECTION_INSUFFICIENT_TEXT), report.text);
+  assert.ok(!report.text.includes("外推倍数"), report.text);
+  assert.equal(report.periods.find((item) => item.period === "monthly")?.projection, null);
+});
+
+test("/budget enforce on 需二次确认才生效（第一次仍为 false）", () => {
+  resetBudgetEnforceState();
+  resetBudgetNotifyState();
+
+  const cwd = tempCwd();
+  const first = runBudgetCommand({ cwd, env: {}, args: "enforce on" });
+  assert.ok(first.includes("请再执行一次 `/budget enforce on` 确认"), first);
+  assert.equal(isBudgetEnforceEnabled(), false, "第一次执行不得开启 enforce");
+
+  const second = runBudgetCommand({ cwd, env: {}, args: "enforce on" });
+  assert.ok(second.includes("enforce 已开启"), second);
+  assert.equal(isBudgetEnforceEnabled(), true, "第二次执行才开启 enforce");
+
+  const third = runBudgetCommand({ cwd, env: {}, args: "enforce off" });
+  assert.ok(third.includes("enforce 已关闭"), third);
+  assert.equal(isBudgetEnforceEnabled(), false);
+});
+
+test("默认 enforce=false：不阻断任何请求", () => {
+  resetBudgetEnforceState();
+  resetBudgetNotifyState();
+
+  const cwd = tempCwd();
+  writeLedger(cwd, [monthEvent(11, 60)]);
+  const recorder = notifyRecorder();
+
+  const text = runBudgetCommand({
+    cwd,
+    env: { PI_SPENDSCOPE_BUDGET_DAILY: "50" },
+    today: DAY,
+    ui: recorder,
+  });
+
+  assert.equal(isBudgetEnforceEnabled(), false);
+  assert.ok(text.includes("enforce：未开启"), text);
+  assert.ok(!text.includes("本次请求被拦截"), text);
+  assert.ok(
+    !recorder.notifications.some((item) => item.message.includes("本次请求被拦截")),
+    "默认不得出现拦截回执",
+  );
+});
+
+test("enforce 开启且超限：回执写明「本次请求被拦截」并以 error 提示", () => {
+  resetBudgetEnforceState();
+  resetBudgetNotifyState();
+
+  const cwd = tempCwd();
+  writeLedger(cwd, [monthEvent(11, 60)]);
+
+  // 第一次：只提示二次确认；第二次：真正开启。
+  runBudgetCommand({ cwd, env: {}, args: "enforce on" });
+  assert.equal(isBudgetEnforceEnabled(), false);
+  runBudgetCommand({ cwd, env: {}, args: "enforce on" });
+  assert.equal(isBudgetEnforceEnabled(), true);
+
+  const recorder = notifyRecorder();
+  const text = runBudgetCommand({
+    cwd,
+    env: { PI_SPENDSCOPE_BUDGET_DAILY: "50" },
+    today: DAY,
+    ui: recorder,
+  });
+
+  assert.ok(text.includes("本次请求被拦截"), text);
+  const errors = recorder.notifications.filter((item) => item.type === "error");
+  assert.ok(errors.length >= 1, "超限应发出 error 提示");
+  assert.ok(
+    errors.some((item) => item.message.includes("本次请求被拦截")),
+    "error 提示应包含拦截回执文案",
+  );
+});
+
+test("环境变量 PI_SPENDSCOPE_BUDGET_ENFORCE=1 视为已开启", () => {
+  resetBudgetEnforceState();
+  resetBudgetNotifyState();
+
+  const cwd = tempCwd();
+  writeLedger(cwd, [monthEvent(11, 60)]);
+
+  const text = runBudgetCommand({
+    cwd,
+    env: { [BUDGET_ENFORCE_ENV]: "1", PI_SPENDSCOPE_BUDGET_DAILY: "50" },
+    today: DAY,
+  });
+
+  assert.equal(isBudgetEnforceEnabled(), true);
+  assert.ok(text.includes("enforce：已开启"), text);
+  assert.ok(text.includes("本次请求被拦截"), text);
+});
+
+test("命令层回归：80% 阈值仍只提醒一次", () => {
+  resetBudgetEnforceState();
+  resetBudgetNotifyState();
+
+  const cwd = tempCwd();
+  writeLedger(cwd, [monthEvent(11, 40)]);
+  const recorder = notifyRecorder();
+  const ctx = {
+    cwd,
+    env: { PI_SPENDSCOPE_BUDGET_DAILY: "50" },
+    today: DAY,
+    ui: recorder,
+  };
+
+  for (let i = 0; i < 10; i += 1) runBudgetCommand(ctx);
+
+  const warnings = recorder.notifications.filter((item) => item.type === "warning");
+  assert.equal(warnings.length, 1, "同一预算同一档位只提醒一次");
+});
+
+test("enforce 参数解析与环境变量读取", () => {
+  assert.deepEqual(parseEnforceToggle("on"), { action: "on" });
+  assert.deepEqual(parseEnforceToggle("OFF"), { action: "off" });
+  assert.deepEqual(parseEnforceToggle("1"), { action: "on" });
+  assert.deepEqual(parseEnforceToggle(""), { invalid: true });
+  assert.deepEqual(parseEnforceToggle("maybe"), { invalid: true });
+
+  assert.equal(isEnforceEnabledInEnv({ [BUDGET_ENFORCE_ENV]: "1" }), true);
+  assert.equal(isEnforceEnabledInEnv({ [BUDGET_ENFORCE_ENV]: "true" }), true);
+  assert.equal(isEnforceEnabledInEnv({ [BUDGET_ENFORCE_ENV]: "0" }), false);
+  assert.equal(isEnforceEnabledInEnv({}), false);
+  assert.equal(isEnforceEnabledInEnv(undefined), false);
+
+  assert.deepEqual(parseBudgetCommandArgs("enforce on"), {
+    periods: ["daily", "monthly"],
+    enforce: "on",
+  });
+  assert.equal(parseBudgetCommandArgs("enforce foo").enforceInvalid, true);
+  assert.deepEqual(parseBudgetCommandArgs("daily"), { periods: ["daily"] });
+  assert.deepEqual(parseBudgetCommandArgs(""), { periods: ["daily", "monthly"] });
+});
+
+test("enforce 回执：未开启或未超限时不产生回执", () => {
+  const exceeded = evaluateBudget({ spentUsd: 60, limitUsd: 50, budgetKey: KEY });
+  assert.equal(buildEnforceNotice(exceeded, false).triggered, false);
+  assert.equal(buildEnforceNotice(exceeded, false).text, "");
+
+  const notice = buildEnforceNotice(exceeded, true);
+  assert.equal(notice.triggered, true);
+  assert.ok(notice.text.includes("本次请求被拦截"), notice.text);
+  assert.ok(notice.text.includes("已记录超限并提示"), notice.text);
+
+  const under = evaluateBudget({ spentUsd: 10, limitUsd: 50, budgetKey: KEY });
+  assert.equal(buildEnforceNotice(under, true).triggered, false);
 });

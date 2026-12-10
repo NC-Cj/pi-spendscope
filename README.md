@@ -77,7 +77,9 @@ pi remove ./
 | `/waste` | 浪费归因 findings（含证据）+ Top3 浪费点 widget；同一 call site 只提醒一次 | 目录估算；potential 类金额**不可引用** |
 | `/capture off\|hash\|full` | 切换请求捕获模式（拿到前后两次请求时追加分叉上下文） | 默认 `hash`（只存指纹） |
 | `/reconcile` | 把插件账本与 Pi footer 对账：插件总额 / footer 值 / 差额 | 合并 usage+compaction；容差 `$0.01` |
-| `/budget` | 日 / 月预算：额度、已用、剩余、状态与提醒 | 额度只来自环境变量；只提醒不阻断（未暴露 `enforce`） |
+| `/budget` | 日 / 月预算：额度、已用、剩余、状态、提醒与**月度外推** | 额度只来自环境变量；`enforce` 默认关、需二次确认 |
+| `/export [dir]` | 把花费与浪费点导出成 **md / csv / html** 三份文件并回显路径 | 导出内容**脱敏**（`sk-` → `***`）、HTML 转义 |
+| `/verify [id]` | L1 确定性比对：工具参数逐项比对 + 缓存结构等价判定 | 纯本地只读，**外呼 0 次**；无 id 时列出候选 |
 
 ### `/spend`
 
@@ -119,8 +121,10 @@ pi-spendscope · 浪费归因（目录估算）
 - 模式持久化在环境变量 `PI_SPENDSCOPE_CAPTURE`（非法值一律回落 `hash`）。
 - 分叉上下文（分叉偏移 / 易变原因 / 片段）只在**同时拿到前后两次请求 payload** 时才追加到回执；
   `hash` 模式只输出偏移与易变原因，`full` 才追加片段并标 `containsPlaintext=true`。
-  ⚠️ **实现现状**：斜杠命令处理器当前**没有注入**前后两次 payload，
-  所以实际使用中 `/capture` 回执不会出现分叉上下文段（渲染逻辑已实现并有单测，待接线）。
+- ✅ **已接线**：插件在 `before_provider_request` 钩子里用**内存缓冲**留存最近两次请求体（仅内存，
+  **不落盘、不进账本**），`/capture` 回执时惰性读取。所以连发两次消息后再执行 `/capture`，
+  就能看到「分叉偏移 N 字节（公共前缀 M 字节）· 易变内容：是（timestamp）」。
+  `off` 模式连内存都不留存。
 
 ### `/reconcile`
 
@@ -150,9 +154,48 @@ pi-spendscope · 预算（目录估算）
 - 达到 80% 阈值提醒一次，同一阈值连续触发**不重复刷屏**；超限（100%）另行提醒一次。
 - 额度只来自环境变量：`PI_SPENDSCOPE_BUDGET_DAILY`（今日）/ `PI_SPENDSCOPE_BUDGET_MONTHLY`（本月）；
   命令参数只用来选择展示周期（`daily` / `monthly`），**不接受数字额度**。
-- **只提醒不阻断**：命令层 `enforce` 恒为 `false`，未对外暴露该开关，超限也不会挂起请求。
+- **只提醒不阻断**：默认 `enforce=false`，超限也不会挂起请求、不改请求参数。
+- **`enforce` 需二次确认才生效**：`/budget enforce on` 第一次只回执「请再执行一次确认」并保持关闭，
+  第二次才真正开启；`/budget enforce off` 立即关闭。开启状态持久化在 `PI_SPENDSCOPE_BUDGET_ENFORCE`。
+  ⚠️ 开启后插件**只提示与记录**超限，**不会真去中断 Pi 的请求流**（插件不接管请求发送）。
+- **月度外推**：按本月已观测天数给出日均与外推月度金额，文案形如 `×31 based on 6 days observed`；
+  观测天数不足 1 天时**不外推**，改为提示「观测数据不足，暂不外推」。
 - 额度未设置（额度 ≤ 0 视为未设置）时，输出会附带「未设置预算额度」提示并列出对应的环境变量。
 - 「已用」与 `/spend` 的「今日总额」同口径（只算 `usage` 桶，压缩成本不计入预算）。
+
+### `/export`
+
+```
+pi-spendscope · 已导出（目录估算）
+Markdown：D:/path/.pi/spendscope/exports/spendscope-report.md
+CSV：D:/path/.pi/spendscope/exports/spendscope-report.csv
+HTML：D:/path/.pi/spendscope/exports/spendscope-report.html
+金额合计：$1.00 · 浪费点 2 条
+```
+
+- 默认输出目录 `<cwd>/.pi/spendscope/exports/`，可用 `/export <目录>` 指定，
+  或用 `PI_SPENDSCOPE_EXPORT_DIR` 覆盖。
+- 三份文件都经过脱敏（`sk-`、`xox*-`、`ghp_`、`AKIA…`、`AIza…`、`Bearer …`、私钥块、长 base64 → `***`）；
+  HTML 额外转义 `<` `>` `&`，不会出现未转义的 `<script`。
+- 账本为空时也能导出（空表 + 友好提示），不报错。
+
+### `/verify`
+
+```
+pi-spendscope · L1 确定性比对（目录估算）
+对照记录：cap:xxxx（sha256:abcd…）
+逐项结果：请求结构（归一化骨架）／缓存结构（stablePrefixFingerprint ← 账本 requestHash）
+结论：一致
+差异明细：无
+外呼：0 次
+```
+
+- `/verify <id>`：按 `requestHash` 或 `messageId` 找记录，做 L1 确定性比对，输出
+  「一致 / 不一致（N 处差异）/ 无法判定（证据不足）」。
+- 命中差异时逐条给出**差异字段名**（如 `messages[0].role`）与差异类型
+  （`missing` / `extra` / `type-mismatch` / `value-mismatch`）。
+- 无该 id 时给「未找到 id=xxx 的记录」并列出最近 5 条候选，不抛错。
+- 硬约束：纯本地只读账本，**不发任何网络请求、不回放、不盲评、不写 decisions.jsonl**。
 
 ---
 

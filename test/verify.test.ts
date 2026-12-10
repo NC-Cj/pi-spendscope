@@ -13,6 +13,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import {
   DEFAULT_UNORDERED_FIELDS,
@@ -25,6 +28,13 @@ import {
   type Difference,
   type ToolCall,
 } from "../lib/verify.ts";
+import { createSpendEvent, type SpendEvent } from "../lib/ledger.ts";
+import { resolveLedgerFile } from "../lib/ledger-store.ts";
+import {
+  VERIFY_COMMAND_DESCRIPTION,
+  VERIFY_COMMAND_NAME,
+  runVerifyCommand,
+} from "../commands/verify.ts";
 
 /** 按 path 取出差异，便于断言。 */
 function diffAt(differences: readonly Difference[], path: string): Difference | undefined {
@@ -396,4 +406,311 @@ test("verifyL1：纯函数确定性 —— 同样输入两次结果完全一致"
     amountImpactUsd: 0.01,
   };
   assert.deepEqual(verifyL1(input), verifyL1(input));
+});
+
+/* ------------------------------------------------------------------ *
+ * T-023 `/verify` 命令层（L1 确定性比对输出）
+ *
+ * 覆盖验收点：
+ * ① 存在 id 且一致 → 输出含「结论：一致」；
+ * ② 存在 id 且有差异 → 输出含差异类型（missing / value-mismatch）与具体差异字段名；
+ * ③ 未知 id → 友好提示（不抛错）；
+ * ④ 无参数 → 列出候选 id；
+ * ⑤ 外呼 0 次（命令层同样纯本地、不联网）。
+ * 附加：证据不足不下断言；full 模式明文片段不外泄。
+ * ------------------------------------------------------------------ */
+
+/** hash 模式的归一化骨架片段（结构可见、内容不可见）。 */
+const SKELETON_A = JSON.stringify({
+  messages: [{ content: [{ text: "<str>", type: "<str>" }], role: "<str>" }],
+  tools: [{ function: { name: "<str>" }, type: "<str>" }],
+});
+
+/** 比 SKELETON_A 少了 messages[0].role 的骨架。 */
+const SKELETON_B = JSON.stringify({
+  messages: [{ content: [{ text: "<str>", type: "<str>" }] }],
+  tools: [{ function: { name: "<str>" }, type: "<str>" }],
+});
+
+/** 造一条捕获事件。 */
+function captureEvent(input: {
+  messageId: string;
+  ts: string;
+  requestHash: string;
+  snippet: string;
+  callSite?: string;
+  captureMode?: "off" | "hash" | "full";
+  containsPlaintext?: boolean;
+}): SpendEvent {
+  return createSpendEvent({
+    kind: "capture",
+    sessionId: "sess-1",
+    messageId: input.messageId,
+    ts: input.ts,
+    provider: "openai",
+    model: "gpt-x",
+    requestHash: input.requestHash,
+    captureMode: input.captureMode ?? "hash",
+    prefixSnippet: input.snippet,
+    containsPlaintext: input.containsPlaintext ?? false,
+    callSite: input.callSite ?? "tool:read_file",
+    prefixBytes: 128,
+  });
+}
+
+/** 建临时账本（只写 os.tmpdir() 下的临时目录，用完清理；绝不写仓库目录）。 */
+function withTempLedger(events: readonly SpendEvent[]): {
+  cwd: string;
+  cleanup: () => void;
+} {
+  const root = mkdtempSync(path.join(os.tmpdir(), "pi-spendscope-verify-"));
+  const cwd = path.join(root, "project");
+  mkdirSync(cwd, { recursive: true });
+  const file = resolveLedgerFile({ cwd, env: {} });
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(
+    file,
+    `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
+    "utf-8",
+  );
+  return {
+    cwd,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test("T-023 命令元信息：命令名与描述", () => {
+  assert.equal(VERIFY_COMMAND_NAME, "verify");
+  assert.ok(VERIFY_COMMAND_DESCRIPTION.includes("L1"));
+});
+
+test("T-023 ① 存在 id 且一致 → 输出「结论：一致」", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(text.includes("结论：一致"), text);
+    assert.ok(text.includes("重复劳动判定：是"), text);
+    assert.ok(text.includes("外呼：0 次"), text);
+    assert.ok(text.includes("目录估算"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-023 ② 存在 id 且有差异 → 输出差异类型与具体差异字段名", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: SKELETON_B,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(text.includes("结论：不一致"), text);
+    // 结构维度的差异类型 + 具体字段名
+    assert.ok(text.includes("missing"), text);
+    assert.ok(text.includes("messages[0].role"), text);
+    // 缓存（请求体指纹）维度的差异类型 + 字段名
+    assert.ok(text.includes("value-mismatch"), text);
+    assert.ok(text.includes("stablePrefixFingerprint"), text);
+    assert.ok(text.includes("重复劳动判定：否"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-023 ③ 未知 id → 友好提示，不抛错", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "sha256:doesnotexist" });
+    assert.ok(text.includes("未找到 id=sha256:doesnotexist 的记录"), text);
+    assert.ok(text.includes("可验证的候选 id"), text);
+    assert.ok(text.includes("cap:1"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-023 ④ 无参数 → 列出候选 id", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: SKELETON_B,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "" });
+    assert.ok(text.includes("用法：/verify <id>"), text);
+    assert.ok(text.includes("cap:1"), text);
+    assert.ok(text.includes("cap:2"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-023 ⑤ 外呼 0 次（命令层不联网、不发起 provider 请求）", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: SKELETON_B,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+
+  let fetchCalls = 0;
+  let socketConnects = 0;
+  const originalFetch = globalThis.fetch;
+  const originalConnect = net.Socket.prototype.connect;
+  globalThis.fetch = (async (...args: unknown[]) => {
+    fetchCalls += 1;
+    throw new Error("测试期间禁止任何网络请求");
+  }) as unknown as typeof globalThis.fetch;
+  net.Socket.prototype.connect = function patchedConnect(
+    this: net.Socket,
+    ...args: unknown[]
+  ) {
+    socketConnects += 1;
+    return (originalConnect as (...inner: unknown[]) => unknown).apply(this, args);
+  };
+
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.equal(fetchCalls, 0);
+    assert.equal(socketConnects, 0);
+    assert.ok(text.includes("外呼：0 次"), text);
+  } finally {
+    globalThis.fetch = originalFetch;
+    net.Socket.prototype.connect = originalConnect;
+    cleanup();
+  }
+});
+
+test("T-023 附加：没有对照记录 → 证据不足，不下断言", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:1" });
+    assert.ok(text.includes("无法判定（证据不足，不下断言）"), text);
+    assert.ok(!text.includes("结论：一致"), text);
+    assert.ok(!text.includes("结论：不一致"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-023 附加：full 模式明文片段不解析、不展示", () => {
+  const secret = "SECRET-PLAINTEXT-USER-DATA";
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: `{"user":"${secret}"}`,
+      captureMode: "full",
+      containsPlaintext: true,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: `{"user":"${secret}-2"}`,
+      captureMode: "full",
+      containsPlaintext: true,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(!text.includes(secret), text);
+    assert.ok(text.includes("未比对"), text);
+    assert.ok(text.includes("含明文"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-023 附加：与紧邻前序不同、但同一请求指纹前面出现过 → 仍判定为重复劳动", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: SKELETON_B,
+    }),
+    captureEvent({
+      messageId: "cap:3",
+      ts: "2026-12-11T10:10:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:3" });
+    assert.ok(text.includes("结论：不一致"), text);
+    assert.ok(text.includes("重复劳动判定：是（同一请求指纹在前面已出现 1 次"), text);
+  } finally {
+    cleanup();
+  }
 });
