@@ -5,6 +5,8 @@
 | 计划模块 | 职责 | 对应任务 |
 |---|---|---|
 | `ledger.ts` | usage 事件写入、去重（`(sessionId, messageId)`）、聚合查询 | T-002 |
+| `ledger-store.ts` | 账本落盘：JSONL 追加 + 路径解析（`PI_SPENDSCOPE_DIR` 可覆盖） | T-002 |
+| `collector.ts` | Pi 事件（`message_end` / `session_compact`）→ 账本事件映射 | T-002 |
 | `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖），tiers 处理 | T-008 |
 | `prefix.ts` | 请求体规范化 + 公共前缀 / 分叉字节偏移 + 易变内容识别 | T-005 / T-006 |
 | `attribution.ts` | finding 生成（prefix-drift / cold-start / model-switch 等） | T-007 |
@@ -20,3 +22,9 @@
 - 所有金额口径标注"目录估算"（`cost.totalFromProvider=false`）。
 
 本任务（T-001）只搭建骨架，故此目录暂时只有本说明文件。
+
+T-002 起，`ledger.ts` / `ledger-store.ts` / `collector.ts` 已落地：
+
+- `ledger.ts`：纯函数（事件规范化、去重键、写入、聚合口径），无 IO。
+- `ledger-store.ts`：默认落盘 `<项目工作目录>/.pi/spendscope/ledger.jsonl`。
+- `collector.ts`：Pi 消息/压缩条目 → `SpendEvent` 的宽松映射。

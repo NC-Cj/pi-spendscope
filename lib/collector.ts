@@ -1,0 +1,163 @@
+/**
+ * Pi 事件 → 账本事件的采集映射（无 IO，纯映射）。
+ *
+ * 约定来源：
+ * - 钩子语义：docs/02-Pi-扩展能力与数据落盘.md §3（message_end / session_compact）
+ * - Pi 1.8.0 类型：MessageEndEvent.message（AssistantMessage）、
+ *   SessionCompactEvent.compactionEntry（CompactionEntry，含 id 与 usage）
+ *
+ * 这里对 Pi 消息/条目只取本插件需要的字段，用本地宽松类型描述，
+ * 避免强依赖宿主包类型（宿主包可能未安装）。
+ */
+import { createHash } from "node:crypto";
+
+import { createSpendEvent, type SpendEvent } from "./ledger.ts";
+
+/** Pi 侧 usage 的宽松描述。 */
+export interface LooseUsage {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cost?: {
+    total?: number;
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    totalFromProvider?: boolean;
+  };
+}
+
+/** Pi 侧消息的宽松描述（AssistantMessage 及其它角色）。 */
+export interface LooseMessage {
+  role?: string;
+  provider?: string;
+  model?: string;
+  /** 供应商返回的响应 id，存在时作为 messageId（稳定且唯一）。 */
+  responseId?: string;
+  /** 请求开始时间（Unix 毫秒）。 */
+  timestamp?: number;
+  usage?: LooseUsage;
+}
+
+/** Pi 侧压缩条目的宽松描述（CompactionEntry）。 */
+export interface LooseCompactionEntry {
+  /** 会话条目 id（8 位），压缩事件的稳定标识。 */
+  id?: string;
+  timestamp?: string | number;
+  provider?: string;
+  model?: string;
+  usage?: LooseUsage;
+}
+
+/**
+ * 同一消息对象多次派发时保持同一 messageId（WeakMap 缓存）。
+ * 消息对象不可跨进程复用，故仅用于进程内稳定 id。
+ */
+const messageIdCache = new WeakMap<object, string>();
+
+let fingerprintSeq = 0;
+
+/**
+ * 推导消息 id：
+ * 1) 有 responseId → `resp:<responseId>`（供应商响应 id，天然唯一且稳定）
+ * 2) 否则 → `fp:<序号>:<指纹>`，指纹由 provider/model/时间戳/usage 推导；
+ *    同一消息对象复用时返回同一个 id（见 messageIdCache）。
+ */
+export function resolveMessageId(message: LooseMessage): string {
+  const responseId = message.responseId;
+  if (typeof responseId === "string" && responseId.length > 0) {
+    return `resp:${responseId}`;
+  }
+  if (message !== null && typeof message === "object") {
+    const cached = messageIdCache.get(message);
+    if (cached !== undefined) return cached;
+  }
+  const usage = message.usage ?? {};
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify([
+        message.provider ?? "",
+        message.model ?? "",
+        message.timestamp ?? 0,
+        usage.input ?? 0,
+        usage.output ?? 0,
+        usage.cacheRead ?? 0,
+        usage.cacheWrite ?? 0,
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 16);
+  const id = `fp:${fingerprintSeq++}:${fingerprint}`;
+  if (message !== null && typeof message === "object") {
+    messageIdCache.set(message, id);
+  }
+  return id;
+}
+
+/**
+ * 由 message_end 的消息构造 usage 事件；无 usage 的消息（如用户输入）返回 null。
+ */
+export function buildUsageEvent(message: LooseMessage, sessionId: string): SpendEvent | null {
+  const usage = message?.usage;
+  if (!usage) return null;
+  const cost = usage.cost ?? {};
+  return createSpendEvent({
+    kind: "usage",
+    sessionId,
+    messageId: resolveMessageId(message),
+    ts: message.timestamp,
+    provider: message.provider,
+    model: message.model,
+    usage: {
+      input: usage.input,
+      output: usage.output,
+      cacheRead: usage.cacheRead,
+      cacheWrite: usage.cacheWrite,
+    },
+    cost: {
+      total: cost.total,
+      input: cost.input,
+      output: cost.output,
+      cacheRead: cost.cacheRead,
+      cacheWrite: cost.cacheWrite,
+      totalFromProvider: cost.totalFromProvider,
+    },
+  });
+}
+
+/**
+ * 由 session_compact 的压缩条目构造 compaction 事件；无 usage 时返回 null。
+ * messageId 用 `compact:<条目 id>`，保证同一压缩不会重复记账。
+ */
+export function buildCompactionEvent(
+  entry: LooseCompactionEntry,
+  sessionId: string,
+): SpendEvent | null {
+  const usage = entry?.usage;
+  if (!usage) return null;
+  const cost = usage.cost ?? {};
+  return createSpendEvent({
+    kind: "compaction",
+    sessionId,
+    messageId: typeof entry.id === "string" && entry.id.length > 0 ? `compact:${entry.id}` : undefined,
+    ts: entry.timestamp,
+    provider: entry.provider,
+    model: entry.model,
+    usage: {
+      input: usage.input,
+      output: usage.output,
+      cacheRead: usage.cacheRead,
+      cacheWrite: usage.cacheWrite,
+    },
+    cost: {
+      total: cost.total,
+      input: cost.input,
+      output: cost.output,
+      cacheRead: cost.cacheRead,
+      cacheWrite: cost.cacheWrite,
+      totalFromProvider: cost.totalFromProvider,
+    },
+  });
+}

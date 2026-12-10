@@ -32,8 +32,8 @@ test("入口默认导出是工厂函数，可被 Pi 用 ExtensionAPI 桩调用",
   };
 
   assert.equal(piSpendscope(stubPi as never), undefined);
-  // 骨架阶段不注册任何钩子，后续里程碑才逐项落地。
-  assert.deepEqual(registered, []);
+  // T-002 起入口注册采集钩子：message_end（usage）+ session_compact（compaction）。
+  assert.deepEqual(registered, ["message_end", "session_compact"]);
 });
 
 test("package.json 声明 pi.extensions 与 pi-package 关键字", () => {

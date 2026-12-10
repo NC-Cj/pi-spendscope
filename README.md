@@ -37,7 +37,9 @@
 pi-spendscope/                插件名（已定）
 ├── index.ts                 入口：注册 hooks / commands / status / widget
 ├── lib/
-│   ├── ledger.ts            成本账本（追加写 JSONL + 汇总聚合）
+│   ├── ledger.ts            成本账本（纯函数：事件规范化 / 去重 / 聚合口径，T-002 已实现）
+│   ├── ledger-store.ts      账本落盘（JSONL 追加 + 路径解析，T-002 已实现）
+│   ├── collector.ts         Pi 事件 → 账本事件映射（T-002 已实现）
 │   ├── pricing.ts           单价解析（Pi 内置目录 → 用户覆盖 → 标注来源）
 │   ├── prefix.ts            请求体规范化 + 公共前缀/分叉字节偏移计算
 │   ├── attribution.ts       finding 生成（前缀漂移 / 缓存未命中 / 降级候选 / Batch 候选）
@@ -62,6 +64,57 @@ pi-spendscope/                插件名（已定）
 
 > 现有 Pi 插件回答"我花了多少钱"；本插件回答"**哪一次请求、因为什么原因白花了，
 > 并且告诉你改成什么样能省下多少、怎么验证**"。
+
+## 账本落盘与口径（T-002）
+
+### 存储位置
+
+账本默认落在**项目工作目录**下（不是 `~/.pi/agent/`，不写任何凭证）：
+
+```
+<项目工作目录>/.pi/spendscope/ledger.jsonl
+```
+
+- 每行一条 JSON 事件（JSONL），单行追加写入；读取时跳过无法解析的坏行。
+- 目录可用环境变量 `PI_SPENDSCOPE_DIR` 覆盖（相对路径按项目工作目录解析）；
+  也可在代码里通过 `resolveLedgerDir({ cwd, env, dir })` 注入路径。
+
+### 事件结构
+
+```json
+{
+  "kind": "usage",
+  "sessionId": "sess-1",
+  "messageId": "resp:resp-42",
+  "ts": "2026-12-10T10:00:00.000Z",
+  "provider": "anthropic",
+  "model": "claude-opus-5",
+  "usage": { "input": 1000, "output": 200, "cacheRead": 500, "cacheWrite": 100 },
+  "cost": { "total": 0.0123, "input": 0.005, "output": 0.004, "cacheRead": 0.002, "cacheWrite": 0.0013 },
+  "currency": "USD"
+}
+```
+
+`kind` 取 `usage`（普通模型调用）或 `compaction`（上下文压缩）。
+
+### 去重与聚合口径
+
+- **去重键 = `(sessionId, messageId)`**：重复写入**不累加、不报错**，返回 `duplicate` 标记；
+  聚合阶段再次按去重键去重，双算不会发生（docs/02 §5「重复计数风险」）。
+- **普通调用总额** = 全部 `usage` 事件的 `cost.total` 之和。
+- **压缩成本单列**：`compaction` 事件有独立的计数与金额字段，**不混入**普通调用总额。
+- **金额口径 = 目录估算**：金额来自 Pi 内置定价目录（`cost.totalFromProvider = false`），
+  不是供应商真实账单；本插件所有金额一律按此口径解读。
+
+### 采集来源
+
+| Pi 钩子 | 记什么 |
+|---|---|
+| `message_end` | 每条带 `usage` 的消息 → 一条 `usage` 事件 |
+| `session_compact` | 压缩完成后的 `compactionEntry.usage` → 一条 `compaction` 事件 |
+
+> `session_before_compact` 不带用量数据（`CompactionPreparation` 里没有 `usage`），
+> 因此只在压缩成功后落一条 `compaction` 事件，避免同一压缩被记两次。
 
 ## 开发：插件骨架（T-001）
 
