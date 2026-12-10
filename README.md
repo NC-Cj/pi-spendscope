@@ -14,7 +14,7 @@
 - **不读** `~/.pi/agent/auth.json`，**不写** Pi 会话文件（`~/.pi/agent/sessions/**` 只读不写）。
 - **不联网、不外传**：全部代码没有任何 HTTP 客户端，价格目录来自本机文件。
 - 只写插件自己的东西：账本 `<项目工作目录>/.pi/spendscope/ledger.jsonl`（可用 `PI_SPENDSCOPE_DIR` 改位置），
-  以及你显式要求导出的报告文件。
+  以及你显式调用导出接口时指定的报告文件（导出接口见 `lib/report.ts`，当前未接线到斜杠命令）。
 
 ### ② 目录估算口径
 
@@ -27,7 +27,7 @@
 
 - 默认**不自动切模型**、**不自动改缓存参数**、**不拦截 / 不修改**发给模型的请求体。
 - 捕获钩子只**观察**：读到的请求体仅用于本地指纹与归因，绝不回写请求 payload。
-- 预算默认「**只提醒不阻断**」；只有你显式开启 `enforce`（`/budget enforce`）且已超限时才可能挂起请求。
+- 预算默认「**只提醒不阻断**」：`/budget` 目前**不暴露** `enforce` 开关，超限时只提醒、不挂起请求。
 
 ---
 
@@ -75,21 +75,23 @@ pi remove ./
 |---|---|---|
 | `/spend` | 今日 / 本会话花费；压缩成本**单列**不混入总额 | 目录估算 |
 | `/waste` | 浪费归因 findings（含证据）+ Top3 浪费点 widget；同一 call site 只提醒一次 | 目录估算；potential 类金额**不可引用** |
-| `/capture off\|hash\|full` | 切换请求捕获模式并展示分叉上下文 | 默认 `hash`（只存指纹） |
+| `/capture off\|hash\|full` | 切换请求捕获模式（拿到前后两次请求时追加分叉上下文） | 默认 `hash`（只存指纹） |
 | `/reconcile` | 把插件账本与 Pi footer 对账：插件总额 / footer 值 / 差额 | 合并 usage+compaction；容差 `$0.01` |
-| `/budget` | 日 / 月预算：额度、已用、剩余、状态与提醒 | 默认只提醒不阻断；`enforce` 需显式开启 |
+| `/budget` | 日 / 月预算：额度、已用、剩余、状态与提醒 | 额度只来自环境变量；只提醒不阻断（未暴露 `enforce`） |
 
 ### `/spend`
 
 ```
 pi-spendscope · 花费（目录估算）
 今日总额：$1.00（2 次调用）
-本会话总额：$0.25（1 次调用）
 今日压缩（单列，不计入总额）：$0.50（1 次）
+本会话总额：$0.25（1 次调用）
+本会话压缩（单列，不计入总额）：$0.10（1 次）
 ```
 
 - 今日总额 / 本会话总额 = 普通模型调用（`usage` 事件）的 `cost.total` 之和，按去重键 `(sessionId, messageId)` 只计一次。
 - 压缩成本单列一行。账本为空时给友好空态「今天还没有花钱记录。」，不报错。
+- 实际行序为「今日总额 → 今日压缩 → 本会话总额 → 本会话压缩」；两行压缩只在当期确有压缩记录时出现。
 - 「今天」= 运行机器**本地时区**的自然日。
 
 ### `/waste`
@@ -114,6 +116,11 @@ pi-spendscope · 浪费归因（目录估算）
 - 默认 **hash**：只存指纹（请求体哈希 + **不含内容的**归一化骨架片段），账本里不会出现 prompt 明文。
 - **full**：回执明示「**将保留请求体片段**」，账本事件标记 `containsPlaintext=true`——明文只在本地文件里。
 - **off**：完全不捕获（不写指纹、不写片段）。
+- 模式持久化在环境变量 `PI_SPENDSCOPE_CAPTURE`（非法值一律回落 `hash`）。
+- 分叉上下文（分叉偏移 / 易变原因 / 片段）只在**同时拿到前后两次请求 payload** 时才追加到回执；
+  `hash` 模式只输出偏移与易变原因，`full` 才追加片段并标 `containsPlaintext=true`。
+  ⚠️ **实现现状**：斜杠命令处理器当前**没有注入**前后两次 payload，
+  所以实际使用中 `/capture` 回执不会出现分叉上下文段（渲染逻辑已实现并有单测，待接线）。
 
 ### `/reconcile`
 
@@ -140,8 +147,12 @@ pi-spendscope · 预算（目录估算）
 状态：已达 80% 提醒阈值（只提醒，不阻断请求）
 ```
 
-- 达到 80% 阈值提醒一次，同一阈值连续触发**不重复刷屏**。
-- 默认 `enforce` 关闭；只有显式 `/budget enforce` 且已超限时才可能挂起请求。
+- 达到 80% 阈值提醒一次，同一阈值连续触发**不重复刷屏**；超限（100%）另行提醒一次。
+- 额度只来自环境变量：`PI_SPENDSCOPE_BUDGET_DAILY`（今日）/ `PI_SPENDSCOPE_BUDGET_MONTHLY`（本月）；
+  命令参数只用来选择展示周期（`daily` / `monthly`），**不接受数字额度**。
+- **只提醒不阻断**：命令层 `enforce` 恒为 `false`，未对外暴露该开关，超限也不会挂起请求。
+- 额度未设置（额度 ≤ 0 视为未设置）时，输出会附带「未设置预算额度」提示并列出对应的环境变量。
+- 「已用」与 `/spend` 的「今日总额」同口径（只算 `usage` 桶，压缩成本不计入预算）。
 
 ---
 
@@ -164,6 +175,20 @@ pi-spendscope · 预算（目录估算）
 | models.dev 副本 | `PI_SPENDSCOPE_MODELS_DEV` | 本地副本文件，不联网 |
 | footer 对账值 | `PI_SPENDSCOPE_FOOTER_TOTAL` | 供 `/reconcile` 与 Pi footer 比对 |
 
+### 环境变量
+
+| 环境变量 | 作用 | 默认值 |
+|---|---|---|
+| `PI_SPENDSCOPE_DIR` | 账本目录 | `<项目工作目录>/.pi/spendscope` |
+| `PI_SPENDSCOPE_CAPTURE` | 捕获模式：`off` / `hash` / `full` | `hash` |
+| `PI_SPENDSCOPE_SESSIONS_DIR` | Pi 会话目录（**只读**，`/reconcile` 扫描用） | `~/.pi/agent/sessions` |
+| `PI_SPENDSCOPE_FOOTER_TOTAL` | Pi footer 成本值（供 `/reconcile` 对账） | 未设置 → 对账跳过并说明「footer 值不可得」 |
+| `PI_SPENDSCOPE_MODELS_STORE` | Pi 价格目录（`models-store.json` / pi-ai provider data JSON） | 自动探测本机目录 |
+| `PI_SPENDSCOPE_MODELS_DEV` | models.dev 本地副本（不联网） | 未设置 |
+| `PI_SPENDSCOPE_PRICES` | 用户覆盖价格表（`prices.json`，来源标 `user-override`） | 未设置 |
+| `PI_SPENDSCOPE_BUDGET_DAILY` | 今日预算额度（USD 数字，容忍 `$` 与千分位） | 未设置（≤ 0 视为未设置） |
+| `PI_SPENDSCOPE_BUDGET_MONTHLY` | 本月预算额度（USD 数字，容忍 `$` 与千分位） | 未设置（≤ 0 视为未设置） |
+
 事件结构（`usage` 示例）：
 
 ```json
@@ -180,9 +205,13 @@ pi-spendscope · 预算（目录估算）
 }
 ```
 
-- `kind` 取 `usage`（普通模型调用）或 `compaction`（上下文压缩）。
+- `kind` 取 `usage`（普通模型调用）、`compaction`（上下文压缩）或 `capture`（请求指纹事件）。
+- `capture` 事件额外带 `requestHash` / `captureMode` / `prefixSnippet`（≤ 200 字节）/ `containsPlaintext` /
+  `callSite` / `prefixBytes` / `divergenceOffset` / `divergenceReason`；`hash` 模式**不写任何明文**。
 - 去重键 = `(sessionId, messageId)`：重复写入**不累加**，聚合阶段再次去重，双算不会发生。
-- 报告导出（md / csv / html）由 `lib/report.ts` 提供，含 `sk-` 等凭证片段会被替换为 `***`，HTML 会转义 `<` `>`。
+- 报告导出（md / csv / html）由 `lib/report.ts` 提供（当前没有斜杠命令调用它）：疑似凭证
+  （`sk-`、`xox*-`、`ghp_`、`AKIA…`、`AIza…`、`Bearer …`、私钥块、长 base64）一律替换为 `***`，
+  HTML 会转义 `<` `>` 与 `&`。
 
 ---
 
@@ -197,19 +226,29 @@ pi-spendscope/              插件包根目录
 │   ├── ledger-store.ts     账本落盘（JSONL 追加 + 路径解析）
 │   ├── collector.ts        Pi 事件 → 账本事件映射
 │   ├── prefix.ts           请求体规范化 / 指纹 / 公共前缀与分叉偏移 / 捕获模式
-│   ├── callsite.ts         call site 归组
+│   ├── callsite.ts         call site 归组（显式 / 工具 / 骨架 / 时间四类来源）
 │   ├── attribution.ts      findings（前缀漂移 / 冷启动 / 模型切换 / TTL / 缓存未启用）
+│   ├── batch.ts            Batch 候选（只对后台 call site，estimate 档）
 │   ├── savings.ts          节省额计算与分档（determined / estimate / potential）
 │   ├── budget.ts           日/月预算与提醒节流
-│   ├── pricing.ts          单价解析（本地目录 → 用户覆盖 → 来源标注）
+│   ├── pricing.ts          单价解析（本地目录 → 用户覆盖 → 来源标注）+ tiers + 峰谷时段
 │   ├── reconcile.ts        与 Pi footer 对账
 │   ├── sessions.ts         会话文件采集与父子关系标注
+│   ├── spend.ts            今日 / 本会话花费汇总与文案（含状态栏文案）
 │   ├── waste.ts            浪费报告 / widget / notify 节流
 │   ├── report.ts           md / csv / html 导出与脱敏
 │   └── verify.ts           验证（工具调用参数与缓存结构比对）
 ├── commands/               斜杠命令，每个命令一个文件（见 commands/README.md）
+│   ├── spend.ts            /spend
+│   ├── waste.ts            /waste
+│   ├── budget.ts           /budget
+│   ├── capture.ts          /capture
+│   └── reconcile.ts        /reconcile
 ├── test/                   node:test 用例，入口 test/index.js
-└── docs/                   调研与设计方案文档
+├── docs/                   调研与设计方案文档
+├── LICENSE                 MIT 许可证
+├── lib/README.md           lib 模块职责清单
+└── commands/README.md      命令模块清单
 ```
 
 ---
