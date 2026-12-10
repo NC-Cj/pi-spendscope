@@ -5,7 +5,7 @@
 可验证节省）的思路适配到 Pi Agent。方案文档在 `docs/`，入口说明在 `README.md`。
 
 ## 开发流程（task_loop）
-- 一次只跑一个 worker（共享工作区不并行）；做完一项 → 调度员**实跑验收命令** → 通过才勾选并归档。
+- 每批结束 → 调度员**实跑全量 `node --test test/`** → 逐任务提交与勾选 → 归档 dev-progress。
 - M1 对账（与 footer 误差 0、子代理不双算）通过前不开 M2+。
 - 开发模型只用 `minimax-cn/MiniMax-M3.1-Flash`（用户硬约束）。
 
