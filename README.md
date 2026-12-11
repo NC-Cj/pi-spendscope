@@ -53,13 +53,20 @@ pi remove ./
 不想改用户级 `settings.json` 时，可以用 Pi 的**全局扩展目录**（推荐给 pi-web 用户）：
 
 ```bash
-# 复制到全局扩展目录（Pi 会自动发现 ~/.pi/agent/extensions/<name>/）
+# 方式 A：符号链接（仓库改动即时生效，推荐开发期）
+ln -s "$PWD" ~/.pi/agent/extensions/pi-spendscope
+# Windows：mklink /J "%CD%" "%USERPROFILE%\.pi\agent\extensions\pi-spendscope"
+
+# 方式 B：复制快照（适合发布）
 mkdir -p ~/.pi/agent/extensions/pi-spendscope
 cp -r ./index.ts ./lib ./commands ./package.json ~/.pi/agent/extensions/pi-spendscope/
 
-# 卸载：直接删掉目录
+# 卸载：删掉链接或目录
 rm -rf ~/.pi/agent/extensions/pi-spendscope
 ```
+
+> 方式 A 的链接目标是仓库根目录，Pi 按包根 `package.json` 的 `pi.extensions` 清单加载入口；
+> 开发期只需 `git pull`，扩展即更新，无需重装。
 
 > pi-web 与 pi CLI 共用同一个 `agentDir`（默认 `~/.pi/agent`）和同一套扩展加载器，
 > 因此上面两种方式**在 pi-web 里同样生效**：斜杠命令、状态栏与 Top3 widget 都能用，
