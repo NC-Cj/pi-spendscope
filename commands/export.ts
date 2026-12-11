@@ -162,9 +162,21 @@ export function collectExportData(input: ExportDataInput): ExportData {
     notes.push("账本里还没有记录：本次导出为空报告。");
   }
 
+  // 压缩条目（只读展示，不参与任何金额汇总）。
+  const compactionEntries = events
+    .filter((event) => event.kind === "compaction")
+    .map((event) => ({
+      timestamp: event.ts,
+      provider: event.provider,
+      model: event.model,
+      modelUnknown: event.modelUnknown === true,
+      amountUsd: event.cost.total,
+    }));
+
   const data = buildReportData({
     spend,
     findings,
+    compactionEntries,
     // 空账本时不给节省额（避免导出「$0.00 的节省额」这种看着像有数据的假象）。
     savings: hasData
       ? { confirmedUsd: waste.confirmedUsd, potentialUsd: waste.potentialUsd }

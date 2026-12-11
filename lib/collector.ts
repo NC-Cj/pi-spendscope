@@ -139,23 +139,54 @@ export function buildUsageEvent(message: LooseMessage, sessionId: string): Spend
 }
 
 /**
+ * 压缩事件的模型来源（由调用方从 Pi 上下文补齐）。
+ *
+ * 【为什么需要】Pi 的 `CompactionEntry` 本身**没有** provider/model 字段
+ * （只有 type / summary / usage / …），压缩事件若直接取条目上的字段，
+ * 永远只会得到占位符 "unknown"，压缩金额就无法归因到具体模型。
+ * 因此调用方（如 index.ts 的 `session_compact` 钩子）用 `ctx.model` 补齐。
+ */
+export interface CompactionModelSource {
+  /** provider id（如 "anthropic"）。 */
+  provider?: string;
+  /** 模型 id（如 "claude-opus-5"；与 `AssistantMessage.model` 同一口径）。 */
+  model?: string;
+}
+
+/** 取第一个非空字符串（provider / model 的取值优先级用）。 */
+function firstNonEmptyString(...values: (string | undefined)[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return undefined;
+}
+
+/**
  * 由 session_compact 的压缩条目构造 compaction 事件；无 usage 时返回 null。
  * messageId 用 `compact:<条目 id>`，保证同一压缩不会重复记账。
+ *
+ * provider / model 取值优先级：**opts > entry > 缺失**；
+ * 两者都取不到时按现状记为占位符 "unknown"，并置 `modelUnknown: true`
+ * （供报告层显示「模型未知」，金额口径不受影响）。
  */
 export function buildCompactionEvent(
   entry: LooseCompactionEntry,
   sessionId: string,
+  opts?: CompactionModelSource,
 ): SpendEvent | null {
   const usage = entry?.usage;
   if (!usage) return null;
   const cost = usage.cost ?? {};
+  const provider = firstNonEmptyString(opts?.provider, entry?.provider);
+  const model = firstNonEmptyString(opts?.model, entry?.model);
   return createSpendEvent({
     kind: "compaction",
     sessionId,
     messageId: typeof entry.id === "string" && entry.id.length > 0 ? `compact:${entry.id}` : undefined,
     ts: entry.timestamp,
-    provider: entry.provider,
-    model: entry.model,
+    provider,
+    model,
+    modelUnknown: model === undefined,
     usage: {
       input: usage.input,
       output: usage.output,

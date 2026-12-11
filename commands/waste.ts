@@ -12,6 +12,7 @@ import type { Finding } from "../lib/attribution.ts";
 import type { SpendEvent } from "../lib/ledger.ts";
 import { readSpendEvents, resolveLedgerFile } from "../lib/ledger-store.ts";
 import { formatUsdAdaptive } from "../lib/money.ts";
+import { formatModelLabel } from "../lib/report.ts";
 import {
   buildWasteReport,
   buildWasteReportFromEvents,
@@ -93,6 +94,28 @@ export function collectWasteReport(input: WasteCommandInput): WasteReport {
 }
 
 /**
+ * 收集压缩条目（provider / model 未知时展示「模型未知」）。
+ *
+ * 读账本失败时返回空列表；只影响展示，不参与任何金额汇总。
+ */
+export function collectCompactionEntries(
+  input: WasteCommandInput,
+): readonly SpendEvent[] {
+  let events: readonly SpendEvent[] = input.events ?? [];
+  if (!input.events) {
+    try {
+      const file = resolveLedgerFile({ cwd: input.cwd, env: input.env });
+      events = readSpendEvents(file);
+    } catch {
+      events = [];
+    }
+  }
+  return selectEvents(events, input.sessionId).filter(
+    (event) => event.kind === "compaction",
+  );
+}
+
+/**
  * 生成 `/waste` 的输出文案。
  *
  * 【为什么命令层自己渲染】`lib/waste.ts` 归 T-027 所有（本次只读），
@@ -101,7 +124,29 @@ export function collectWasteReport(input: WasteCommandInput): WasteReport {
  * （`lib/money.ts` 的 `formatUsdAdaptive`），口径措辞（「目录估算」）保持不变。
  */
 export function renderWasteReportText(input: WasteCommandInput): string {
-  return renderWasteText(collectWasteReport(input));
+  return buildWasteText(input, collectWasteReport(input));
+}
+
+/** 组装 `/waste` 完整文案（findings 清单 + 压缩成本行）。 */
+function buildWasteText(input: WasteCommandInput, report: WasteReport): string {
+  const lines = renderWasteText(report);
+  const compactionEvents = collectCompactionEntries(input);
+  if (compactionEvents.length > 0) {
+    const total = compactionEvents.reduce((sum, event) => sum + event.cost.total, 0);
+    lines.push(
+      `压缩成本（单列，不计入上面的总额）：${formatUsdAdaptive(total)} · ${
+        compactionEvents.length
+      } 次（${COST_BASIS_LABEL}）`,
+    );
+    for (const event of compactionEvents) {
+      lines.push(
+        `   · ${event.ts ?? "—"} · ${formatModelLabel(event)} · ${formatUsdAdaptive(
+          event.cost.total,
+        )}`,
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 /** 字节偏移文案（无偏移的 finding 类型写「不适用」）。 */
@@ -110,7 +155,7 @@ function byteOffsetText(item: WasteItem): string {
 }
 
 /** `/waste` 的文案（与 lib/waste.ts 的行结构一致，金额改自适应精度）。 */
-function renderWasteText(report: WasteReport): string {
+function renderWasteText(report: WasteReport): string[] {
   const lines: string[] = [`pi-spendscope · 浪费归因（${COST_BASIS_LABEL}）`];
 
   lines.push(
@@ -119,7 +164,7 @@ function renderWasteText(report: WasteReport): string {
 
   if (!report.hasData || report.items.length === 0) {
     lines.push("还没有可归因的浪费记录：账本里没有足够的请求证据（开启请求捕获后可看到前缀漂移等归因）。");
-    return lines.join("\n");
+    return lines;
   }
 
   lines.push(`共 ${report.items.length} 条 finding（按金额影响降序）：`);
@@ -137,7 +182,7 @@ function renderWasteText(report: WasteReport): string {
       lines.push("   备注: potential 类，金额不可直接引用（依赖假设）。");
     }
   });
-  return lines.join("\n");
+  return lines;
 }
 
 /** widget 内容（Top3 浪费点；金额改自适应精度）。 */
@@ -201,11 +246,12 @@ function sessionIdOf(ctx: WasteCommandContext): string {
  * 只读本地账本，不改模型、不改缓存参数、不阻断请求。
  */
 export function runWasteCommand(ctx: WasteCommandContext): string {
-  const report = collectWasteReport({
+  const input = {
     cwd: ctx.cwd,
     sessionId: sessionIdOf(ctx),
-  });
-  const text = renderWasteText(report);
+  };
+  const report = collectWasteReport(input);
+  const text = buildWasteText(input, report);
 
   try {
     ctx.ui?.notify?.(text, "info");

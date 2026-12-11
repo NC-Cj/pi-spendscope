@@ -48,6 +48,13 @@ export interface SpendEvent {
   ts: string;
   provider: string;
   model: string;
+  /**
+   * 模型未知标记：true = 模型取不到（model 归一化为占位符 "unknown"）。
+   *
+   * 报告层据此显示「模型未知」，避免把占位符当成真实模型名展示。
+   * 模型已知时该字段缺省（不写 false）。
+   */
+  modelUnknown?: boolean;
   usage: SpendUsage;
   cost: SpendCost;
   currency: "USD";
@@ -77,6 +84,8 @@ export interface SpendEventInput {
   ts?: string | number;
   provider?: string;
   model?: string;
+  /** 模型未知标记（显式声明 true 时保留；缺省则按 model 是否取到推导）。 */
+  modelUnknown?: boolean;
   usage?: Partial<SpendUsage>;
   cost?: Partial<SpendCost>;
   currency?: "USD";
@@ -193,17 +202,25 @@ export function createSpendEvent(input: SpendEventInput): SpendEvent {
     typeof input.messageId === "string" && input.messageId.length > 0
       ? input.messageId
       : `${kind === "compaction" ? "compact" : kind === "capture" ? "cap" : "msg"}:${ts}`;
+  const provider =
+    typeof input.provider === "string" && input.provider.length > 0 ? input.provider : "unknown";
+  const model =
+    typeof input.model === "string" && input.model.length > 0 ? input.model : "unknown";
   const event: SpendEvent = {
     kind,
     sessionId: typeof input.sessionId === "string" ? input.sessionId : "",
     messageId,
     ts,
-    provider: typeof input.provider === "string" && input.provider.length > 0 ? input.provider : "unknown",
-    model: typeof input.model === "string" && input.model.length > 0 ? input.model : "unknown",
+    provider,
+    model,
     usage: normalizeUsage(input.usage),
     cost: normalizeCost(input.cost),
     currency: input.currency ?? "USD",
   };
+  // 模型未知标记：显式声明为 true 时保留；模型归一化为占位符 "unknown" 时一律标为未知
+  // （显式 false 不能把占位符伪装成已知模型）。模型已知时该字段缺省（不写 false）。
+  const modelUnknown = input.modelUnknown === true || model === "unknown";
+  if (modelUnknown) event.modelUnknown = true;
   // 捕获字段只在 capture 事件上保留；读回账本时同样要保住它们。
   if (kind === "capture") {
     if (typeof input.requestHash === "string") event.requestHash = input.requestHash;

@@ -111,6 +111,8 @@ pi-spendscope · 浪费归因（目录估算）
 - 每条 finding 都带证据（call site、字节偏移、时间、金额影响、置信度）。
 - `potential` 类（批处理 / 合并请求等依赖假设的建议）标注 `doNotQuote`，**不计入确定节省额**。
 - 同时渲染 widget「pi-spendscope · Top3 浪费点（目录估算）」。
+- 文案末尾附「压缩成本（单列，不计入上面的总额）」一行及逐条压缩记录；压缩条目能归因到模型时显示模型名，
+  **取不到时显示「模型未知」**（不把 `unknown` 占位符当模型名展示）。
 
 ### `/capture`
 
@@ -181,6 +183,7 @@ HTML：D:/path/.pi/spendscope/exports/spendscope-report.html
   或用 `PI_SPENDSCOPE_EXPORT_DIR` 覆盖。
 - 三份文件都经过脱敏（`sk-`、`xox*-`、`ghp_`、`AKIA…`、`AIza…`、`Bearer …`、私钥块、长 base64 → `***`）；
   HTML 额外转义 `<` `>` `&`，不会出现未转义的 `<script`。
+- 三份文件都含「压缩条目」区块（逐条压缩记录：时间 / 模型 / 金额）；模型取不到时显示**「模型未知」**。
 - 账本为空时也能导出（空表 + 友好提示），不报错。
 
 ### `/verify`
@@ -195,9 +198,11 @@ pi-spendscope · L1 确定性比对（目录估算）
 ```
 
 - `/verify <id>`：按 `requestHash` 或 `messageId` 找记录，做 L1 确定性比对，输出
-  「一致 / 不一致（N 处差异）/ 无法判定（证据不足）」。
+  「一致 / 不一致（N 处差异）/ 结构一致、指纹不同 / 证据不足（inconclusive，不下断言）」。
 - 命中差异时逐条给出**差异字段名**（如 `messages[0].role`）与差异类型
   （`missing` / `extra` / `type-mismatch` / `value-mismatch`）。
+- hash 模式下的骨架片段可能非完整 JSON：两侧片段被截断且文本相同 → 判「一致（截断，完整结构未验证）」；
+  被截断且内容不同 → 判**「结论：证据不足（inconclusive）」**并给首个分叉字节偏移，**绝不硬判「不一致」**。
 - 无该 id 时给「未找到 id=xxx 的记录」并列出最近 5 条候选，不抛错。
 - 硬约束：纯本地只读账本，**不发任何网络请求、不回放、不盲评、不写 decisions.jsonl**。
 

@@ -37,6 +37,11 @@
 - `ledger.ts`：纯函数（事件规范化、去重键、写入、聚合口径），无 IO。
 - `ledger-store.ts`：默认落盘 `<项目工作目录>/.pi/spendscope/ledger.jsonl`。
 - `collector.ts`：Pi 消息 / 压缩条目 → `SpendEvent` 的宽松映射。
+  - 压缩事件的 provider / model 取值优先级：**opts > entry > 缺失**
+    （`buildCompactionEvent(entry, sessionId, opts?)`，opts 由调用方用 `ctx.model` 补齐；
+    Pi 的 `CompactionEntry` 本身没有 provider / model 字段）。
+  - 两者都取不到时按现状记为占位符 `unknown`（金额口径不变），
+    并在事件上置 `modelUnknown: true`（报告层据此显示「模型未知」）。
 - `spend.ts`：「今天」= 本地时区自然日；`buildSpendReport` 接受注入的 `today` 与 `sessionId`，便于单测。
 - `reconcile.ts`：两个口径互不干扰 ——
   - `aggregate()` 是**展示口径**（compaction 单列不混进 usage 总额）；
@@ -58,3 +63,5 @@
     （**含明文，仅内存比较，不落盘**）。
 - 落库字段（`SpendEvent` 可选字段）：`callSite` / `prefixBytes` / `divergenceOffset` / `divergenceReason`；
   hash 模式下**只**写这些结果，不写任何原文片段。
+- `modelUnknown`（`SpendEvent` 可选字段）：模型未知标记，`true` = 模型取不到（`model` 为占位符 `unknown`）；
+  模型已知时该字段缺省（不写 `false`），事件形状保持不变。

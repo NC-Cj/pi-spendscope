@@ -161,6 +161,44 @@ export interface ReportFinding {
   evidence?: string;
 }
 
+/** 模型未知时的展示文案（provider / model 都取不到时使用）。 */
+export const MODEL_UNKNOWN_LABEL = "模型未知";
+
+/**
+ * 账本事件 → 模型展示文案。
+ *
+ * - `modelUnknown === true` 或 provider/model 同时为 `unknown` → 「模型未知」；
+ * - 已知 → 显示模型名（没有模型名时退回 provider）。
+ */
+export function formatModelLabel(event: {
+  provider?: string;
+  model?: string;
+  modelUnknown?: boolean;
+}): string {
+  const provider = typeof event.provider === "string" ? event.provider : "";
+  const model = typeof event.model === "string" ? event.model : "";
+  const unknown =
+    event.modelUnknown === true || (provider === "unknown" && model === "unknown");
+  if (unknown) return MODEL_UNKNOWN_LABEL;
+  if (model !== "" && model !== "unknown") return model;
+  if (provider !== "" && provider !== "unknown") return provider;
+  return MODEL_UNKNOWN_LABEL;
+}
+
+/** 报告中的一条压缩条目（provider / model 缺失时展示「模型未知」）。 */
+export interface ReportCompactionEntry {
+  /** 时间（ISO 字符串）。 */
+  timestamp?: string;
+  /** provider（未知时为 `unknown`）。 */
+  provider: string;
+  /** 模型（未知时为 `unknown`）。 */
+  model: string;
+  /** 模型未知标记。 */
+  modelUnknown?: boolean;
+  /** 压缩金额（USD，目录估算口径；**不计入普通调用总额**）。 */
+  amountUsd: number;
+}
+
 /** 报告数据（三格式共用的输入结构）。 */
 export interface SpendReportData {
   /** 导出时间（ISO 字符串，可选）。 */
@@ -179,6 +217,8 @@ export interface SpendReportData {
   compactionTotalUsd?: number;
   /** 压缩次数。 */
   compactionCallCount?: number;
+  /** 压缩条目（逐条展示 provider / model；未知时显示「模型未知」）。 */
+  compactionEntries?: readonly ReportCompactionEntry[];
   /** 浪费点清单。 */
   findings?: readonly ReportFinding[];
   /** 确定节省额（USD，目录估算口径）。 */
@@ -201,6 +241,8 @@ export interface BuildReportDataInput {
   findings?: readonly Finding[];
   /** 节省额（lib/savings.ts 的 summarizeSavings 结果，或手工给出）。 */
   savings?: { confirmedUsd?: number; potentialUsd?: number; estimateUsd?: number };
+  /** 压缩条目（只影响展示，不参与任何金额汇总）。 */
+  compactionEntries?: readonly ReportCompactionEntry[];
   /** 总量（缺省不展示；由调用方按自己的口径给出）。 */
   totalUsd?: number;
   /** 导出时间（ISO 字符串）。 */
@@ -263,6 +305,7 @@ export function buildReportData(input: BuildReportDataInput): SpendReportData {
       spend === undefined ? undefined : spend.todayCompactionTotal + spend.sessionCompactionTotal,
     compactionCallCount:
       spend === undefined ? undefined : spend.todayCompactionCount + spend.sessionCompactionCount,
+    compactionEntries: input.compactionEntries ?? [],
     findings,
     confirmedSavingsUsd: input.savings?.confirmedUsd,
     potentialSavingsUsd: input.savings?.potentialUsd,
@@ -405,6 +448,24 @@ export function renderMarkdown(report: SpendReportData): string {
     lines.push("");
   }
 
+  const compactionEntries = safe.compactionEntries ?? [];
+  lines.push(`## 压缩条目（${compactionEntries.length} 条）`);
+  lines.push("");
+  if (compactionEntries.length === 0) {
+    lines.push("（没有压缩记录）");
+  } else {
+    lines.push("| 时间 | 模型 | 金额 |");
+    lines.push("| --- | --- | --- |");
+    for (const entry of compactionEntries) {
+      lines.push(
+        `| ${escapeMarkdownCell(entry.timestamp ?? "—")} | ${escapeMarkdownCell(
+          formatModelLabel(entry),
+        )} | ${formatUsdAdaptive(entry.amountUsd)} |`,
+      );
+    }
+  }
+  lines.push("");
+
   const findings = safe.findings ?? [];
   lines.push(`## 浪费点（${findings.length} 条）`);
   lines.push("");
@@ -515,6 +576,22 @@ export function renderCsv(report: SpendReportData): string {
     ]);
   }
 
+  const compactionEntries = safe.compactionEntries ?? [];
+  for (const entry of compactionEntries) {
+    rows.push([
+      "compaction",
+      formatModelLabel(entry),
+      "",
+      entry.timestamp ?? "",
+      formatAmountPlain(entry.amountUsd),
+      "",
+      currency,
+      "",
+      "",
+      "上下文压缩（单列，不计入用量总额）",
+    ]);
+  }
+
   const findings = safe.findings ?? [];
   for (const finding of findings) {
     rows.push([
@@ -603,6 +680,25 @@ export function renderHtml(report: SpendReportData): string {
     lines.push("</tbody>");
     lines.push("</table>");
   }
+
+  const compactionEntries = safe.compactionEntries ?? [];
+  lines.push("<table>");
+  lines.push(`<caption>压缩条目（${compactionEntries.length} 条）</caption>`);
+  lines.push("<thead><tr><th>时间</th><th>模型</th><th>金额</th></tr></thead>");
+  lines.push("<tbody>");
+  if (compactionEntries.length === 0) {
+    lines.push('<tr><td colspan="3">（没有压缩记录）</td></tr>');
+  } else {
+    for (const entry of compactionEntries) {
+      lines.push(
+        `<tr><td>${escapeHtml(entry.timestamp ?? "—")}</td><td>${escapeHtml(
+          formatModelLabel(entry),
+        )}</td><td>${escapeHtml(formatUsdAdaptive(entry.amountUsd))}</td></tr>`,
+      );
+    }
+  }
+  lines.push("</tbody>");
+  lines.push("</table>");
 
   const findings = safe.findings ?? [];
   lines.push("<table>");

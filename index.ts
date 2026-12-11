@@ -218,7 +218,16 @@ export default function piSpendscope(pi: ExtensionAPI): void {
 
   pi.on("session_compact", (event: SessionCompactEvent, ctx: ExtensionContext) => {
     const entry = event?.compactionEntry as unknown as LooseCompactionEntry;
-    record(ctx, buildCompactionEvent(entry, sessionIdOf(ctx)));
+    // Pi 的 CompactionEntry 没有 provider / model 字段 → 用当前会话模型（ctx.model）补齐；
+    // 取不到时事件记为 "unknown" + modelUnknown=true（报告显示「模型未知」），金额口径不变。
+    const active = ctx.model;
+    record(
+      ctx,
+      buildCompactionEvent(entry, sessionIdOf(ctx), {
+        provider: active?.provider,
+        model: active?.id,
+      }),
+    );
     refreshStatus(ctx);
   });
 

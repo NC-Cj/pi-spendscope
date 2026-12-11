@@ -517,6 +517,322 @@ export function cacheStructureFromPayload(
 }
 
 /* ------------------------------------------------------------------ *
+ * 骨架片段结构比对（hash 捕获模式）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 一段归一化骨架片段（账本 capture 事件的 prefixSnippet）。
+ *
+ * hash 捕获模式下片段默认截断 200 字节（lib/prefix.ts 的 DEFAULT_SNIPPET_BYTES），
+ * **通常不是合法 JSON** → 无法直接解析出字段路径，只能退化为字节级比对。
+ */
+export interface StructureSnippet {
+  /** 片段文本。 */
+  text: string;
+  /** 片段是否被截断（调用方已知时传入；缺省按「无法解析为 JSON」判定）。 */
+  truncated?: boolean;
+}
+
+/** 骨架结构比对结论。 */
+export type StructureVerdict = "equivalent" | "different" | "inconclusive";
+
+/** 骨架结构比对结果。 */
+export interface StructureComparison {
+  /** 结论：一致 / 不同 / 证据不足。 */
+  verdict: StructureVerdict;
+  /** 字段级差异（仅在两侧片段都能解析出结构时有值）。 */
+  differences: Difference[];
+  /** 是否做过实际比对（false = 两侧缺少片段 → 无数据可比）。 */
+  compared: boolean;
+  /** 片段是否不完整（任一侧被截断 / 不可解析）。 */
+  truncated: boolean;
+  /** 首个分叉字节偏移（片段不完整且内容不同时有值）。 */
+  divergenceOffset?: number;
+  /** 证据行。 */
+  evidence: string[];
+}
+
+/** 解析片段；失败即视为「片段被截断或不可解析」。 */
+function parseSnippet(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * 骨架类型占位符 → 类型哨兵值。
+ *
+ * hash 模式的骨架片段里，**所有叶子都是类型占位符**（`lib/prefix.ts` 的
+ * `SKELETON_PLACEHOLDER`）：字符串一律是 `"<str>"`，数字一律是 `"<num>"` ……
+ * 直接逐值比对只能得到 `value-mismatch`（`<str>` vs `<num>`），
+ * 看不出「这个字段的类型变了」。
+ *
+ * 这里把已知占位符**还原成对应类型的哨兵值**，让类型变化在既有差异语义里
+ * 显形为 `type-mismatch`（差异模型不变，只是输入归一化）。
+ * 未知串（如 `"<other>"`）保持原样 → 仍按 `value-mismatch` 处理。
+ */
+const SKELETON_TYPE_SENTINEL: Record<string, unknown> = {
+  "<str>": "",
+  "<num>": 0,
+  "<bool>": false,
+  "<null>": null,
+};
+
+/**
+ * 把解析出的骨架里的类型占位符替换成类型哨兵（递归）。
+ *
+ * 只替换**整个字符串恰好等于占位符**的叶子；普通字符串原样保留。
+ */
+function skeletonTypes(value: unknown): unknown {
+  if (typeof value === "string") {
+    return Object.prototype.hasOwnProperty.call(SKELETON_TYPE_SENTINEL, value)
+      ? SKELETON_TYPE_SENTINEL[value]
+      : value;
+  }
+  if (Array.isArray(value)) return value.map(skeletonTypes);
+  if (value !== null && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source)) {
+      out[key] = skeletonTypes(source[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * 把解析出的骨架包成「工具调用参数」形态。
+ *
+ * 这样字段差异复用 {@link compareToolCalls} 的既有语义与路径前缀
+ * （`toolCalls[0].arguments.<字段路径>`），不另造一套差异模型。
+ */
+function structureArguments(value: unknown): Record<string, unknown> {
+  if (Array.isArray(value)) return { items: value };
+  if (value === null || typeof value !== "object") return { value };
+  return value as Record<string, unknown>;
+}
+
+/**
+ * 首个分叉字节偏移（UTF-8 字节）。
+ *
+ * - 两侧完全相同 → `-1`；
+ * - 一侧是另一侧的前缀 → 较短一侧的字节数（分叉可能落在截断处之后）。
+ */
+export function firstDivergenceOffset(a: string, b: string): number {
+  const bytesA = Buffer.from(a, "utf-8");
+  const bytesB = Buffer.from(b, "utf-8");
+  const limit = Math.min(bytesA.length, bytesB.length);
+  for (let index = 0; index < limit; index += 1) {
+    if (bytesA[index] !== bytesB[index]) return index;
+  }
+  if (limit === bytesA.length && limit === bytesB.length) return -1;
+  return limit;
+}
+
+/**
+ * 比对两份归一化骨架片段。
+ *
+ * 三种情形：
+ * 1. **两侧都能解析出结构** → 逐字段比对，给出字段级差异（missing / extra /
+ *    type-mismatch / value-mismatch，沿用 {@link compareToolCalls} 的语义）；
+ * 2. **片段被截断但两侧文本相同** → 判「一致」（依据截断片段，完整结构未验证）；
+ * 3. **片段被截断且两侧不同** → 判「证据不足」（inconclusive）：只给首个分叉字节偏移，
+ *    **不硬判「不一致」**（截断片段无法定位到字段差异）。
+ *
+ * 两侧都没有片段 → `compared = false`（无数据可比，调用方据此输出「未比对（无数据）」）。
+ */
+export function compareStructureSnippets(
+  a: StructureSnippet | undefined,
+  b: StructureSnippet | undefined,
+): StructureComparison {
+  const aText = a?.text ?? "";
+  const bText = b?.text ?? "";
+  if (aText.length === 0 || bText.length === 0) {
+    return {
+      verdict: "inconclusive",
+      differences: [],
+      compared: false,
+      truncated: false,
+      evidence: ["请求结构：两侧均未提供可比对的骨架片段（未比对：无数据）"],
+    };
+  }
+
+  const parsedA = parseSnippet(aText);
+  const parsedB = parseSnippet(bText);
+  // 调用方明确知道片段被截断时，**不**按「可完整解析」处理（片段可能只是恰好合法 JSON）。
+  const truncatedHint = a?.truncated === true || b?.truncated === true;
+
+  if (!truncatedHint && parsedA.ok && parsedB.ok) {
+    const comparison = compareToolCalls(
+      { name: "request", arguments: structureArguments(skeletonTypes(parsedA.value)) },
+      { name: "request", arguments: structureArguments(skeletonTypes(parsedB.value)) },
+      { compareName: false, compareIds: false },
+    );
+    return {
+      verdict: comparison.equivalent ? "equivalent" : "different",
+      differences: comparison.differences,
+      compared: true,
+      truncated: false,
+      evidence: [
+        comparison.equivalent
+          ? "请求结构：两侧片段均可完整解析 → 逐字段比对，0 处差异"
+          : `请求结构：两侧片段均可完整解析 → 逐字段比对，${comparison.differences.length} 处差异`,
+      ],
+    };
+  }
+
+  if (aText === bText) {
+    return {
+      verdict: "equivalent",
+      differences: [],
+      compared: true,
+      truncated: true,
+      evidence: [
+        "请求结构：片段已被截断（两侧片段文本相同）→ 依据截断片段判定一致，完整结构未验证",
+      ],
+    };
+  }
+
+  // 片段文本不同：截断片段无法定位到字段差异 → 只报首个分叉字节偏移，不下断言。
+
+  const offset = firstDivergenceOffset(aText, bText);
+  return {
+    verdict: "inconclusive",
+    differences: [],
+    compared: true,
+    truncated: true,
+    divergenceOffset: offset,
+    evidence: [
+      `请求结构：片段已被截断（首个分叉偏移 ${offset} 字节）→ 片段被截断，无法定位字段差异（证据不足，不下断言）`,
+    ],
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 请求证据比对（指纹 + 骨架片段）
+ * ------------------------------------------------------------------ */
+
+/** 一条请求的可比对证据（由账本 capture 事件派生）。 */
+export interface RequestEvidence {
+  /** 请求体指纹（requestHash）。 */
+  requestHash?: string;
+  /** 归一化骨架片段（hash 模式才有）。 */
+  snippet?: string;
+  /** 片段是否被截断（调用方已知时传入；缺省按「无法解析为 JSON」判定）。 */
+  snippetTruncated?: boolean;
+}
+
+/** 请求证据比对结果。 */
+export interface EvidenceComparison {
+  /** 总体结论。 */
+  verdict: L1Verdict;
+  /** 指纹是否可比（两侧都有 requestHash）。 */
+  fingerprintComparable: boolean;
+  /** 指纹是否相同。 */
+  fingerprintSame: boolean;
+  /** 请求结构比对结果。 */
+  structure: StructureComparison;
+  /** 缓存（指纹）维度差异。 */
+  cacheDifferences: Difference[];
+  /** 全部差异（结构 + 缓存）。 */
+  differences: Difference[];
+  /** 证据行。 */
+  evidence: string[];
+}
+
+/**
+ * 比对两条请求的可比对证据（请求指纹 + 归一化骨架片段）。
+ *
+ * 判定顺序：
+ * 1. **指纹相同** → `equivalent`（同一请求 → 结构维度直接判一致，不下「差异」断言）；
+ * 2. 结构可比且**字段级不一致** → `different`；
+ * 3. 结构可比但**片段被截断且内容不同** → `inconclusive`（证据不足，不硬判「不一致」）；
+ * 4. 指纹可比但结构一致 → `different`（结论文案说明「结构一致、指纹不同」）；
+ * 5. 两侧都无可比对数据 → `inconclusive`。
+ *
+ * **不联网**：纯本地比对，不发起任何 provider 请求。
+ */
+export function compareRequestEvidence(
+  before: RequestEvidence,
+  after: RequestEvidence,
+): EvidenceComparison {
+  const fingerprintComparable =
+    before.requestHash !== undefined && after.requestHash !== undefined;
+  const fingerprintSame =
+    fingerprintComparable && before.requestHash === after.requestHash;
+
+  const snippetOf = (evidence: RequestEvidence): StructureSnippet | undefined =>
+    evidence.snippet === undefined
+      ? undefined
+      : {
+          text: evidence.snippet,
+          ...(evidence.snippetTruncated === undefined
+            ? {}
+            : { truncated: evidence.snippetTruncated }),
+        };
+
+  const structure = compareStructureSnippets(
+    snippetOf(before),
+    snippetOf(after),
+  );
+
+  const cacheDifferences = fingerprintComparable
+    ? compareCacheStructure(
+        { stablePrefixFingerprint: before.requestHash },
+        { stablePrefixFingerprint: after.requestHash },
+      ).differences
+    : [];
+
+  const differences = [...structure.differences, ...cacheDifferences];
+
+  let verdict: L1Verdict;
+  if (fingerprintSame) {
+    verdict = "equivalent";
+  } else if (structure.compared && structure.verdict === "inconclusive") {
+    verdict = "inconclusive";
+  } else if (structure.compared && structure.verdict === "different") {
+    verdict = "different";
+  } else if (fingerprintComparable) {
+    verdict = "different";
+  } else if (structure.compared) {
+    verdict = "equivalent";
+  } else {
+    verdict = "inconclusive";
+  }
+
+  const evidence: string[] = [...structure.evidence];
+  if (!fingerprintComparable) {
+    evidence.push("请求指纹：两侧未同时提供 requestHash（未比对：无数据）");
+  } else if (fingerprintSame) {
+    evidence.push("请求指纹：两侧相同（同一请求指纹 → 结构维度直接判一致）");
+    evidence.push("缓存结构：指纹相同 → 等价缓存命中");
+  } else {
+    evidence.push("请求指纹：两侧不同（差异可能来自易变字段：时间戳 / 请求 id）");
+    if (structure.compared && structure.verdict === "equivalent") {
+      evidence.push("缓存结构：指纹不同，但可比结构一致（差异可能来自易变字段）");
+    } else if (structure.compared && structure.verdict === "inconclusive") {
+      evidence.push("缓存结构：指纹不同，但可比结构无法确认（证据不足）");
+    } else {
+      evidence.push(`缓存结构：指纹不同（${cacheDifferences.length} 处差异）`);
+    }
+  }
+  evidence.push("网络：未发起任何 provider 请求（纯本地确定性比对）");
+
+  return {
+    verdict,
+    fingerprintComparable,
+    fingerprintSame,
+    structure,
+    cacheDifferences,
+    differences,
+    evidence,
+  };
+}
+
+/* ------------------------------------------------------------------ *
  * 网络钩子（默认拒绝；L1 永不调用）
  * ------------------------------------------------------------------ */
 

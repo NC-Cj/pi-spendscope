@@ -27,12 +27,11 @@
 import type { SpendEvent } from "../lib/ledger.ts";
 import { readSpendEvents, resolveLedgerFile } from "../lib/ledger-store.ts";
 import {
-  verifyL1,
-  type CacheStructure,
+  compareRequestEvidence,
   type Difference,
-  type L1Sample,
+  type EvidenceComparison,
   type L1Verdict,
-  type ToolCall,
+  type StructureSnippet,
 } from "../lib/verify.ts";
 
 /** 命令名（Pi 侧以 `/verify` 调用）。 */
@@ -206,19 +205,20 @@ export function findBaselineRecord(
  * 样本构造（账本 → L1 样本）
  * ------------------------------------------------------------------ */
 
-/** 结构样本的构造结果（不可用时带原因，用于文案说明）。 */
-type StructureSample =
-  | { ok: true; toolCalls: ToolCall[] }
+/** 骨架片段的可用性（不可用时带原因，用于文案说明）。 */
+export type SnippetAvailability =
+  | { ok: true; snippet: StructureSnippet }
   | { ok: false; reason: string };
 
 /**
- * 从捕获记录构造「请求结构」样本。
+ * 从捕获记录取「请求结构」样本（归一化骨架片段）。
  *
  * 只用 **hash 模式**的归一化骨架片段（结构可见、内容不可见）：
  * - `full` 模式的片段含明文 → **不解析、不展示**（只报原因）；
- * - 片段被截断 / 不是对象 → 结构维度不可比对。
+ * - 片段被截断 / 不是对象 → 片段本身仍可做**字节级**比对（见 lib/verify.ts 的
+ *   `compareStructureSnippets`），此处只负责「能不能拿到片段」。
  */
-export function structureSampleOf(record: VerifiableRecord): StructureSample {
+export function structureSnippetOf(record: VerifiableRecord): SnippetAvailability {
   const event = record.event;
   if (event.containsPlaintext === true) {
     return { ok: false, reason: "该记录的片段含明文，不做结构比对" };
@@ -236,30 +236,7 @@ export function structureSampleOf(record: VerifiableRecord): StructureSample {
   if (typeof snippet !== "string" || snippet.length === 0) {
     return { ok: false, reason: "账本里没有骨架片段" };
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(snippet);
-  } catch {
-    return { ok: false, reason: "骨架片段被截断或不可解析" };
-  }
-  if (parsed === null || typeof parsed !== "object") {
-    return { ok: false, reason: "骨架片段不是对象结构" };
-  }
-  const args = Array.isArray(parsed)
-    ? { items: parsed }
-    : (parsed as Record<string, unknown>);
-  return { ok: true, toolCalls: [{ name: "request", arguments: args }] };
-}
-
-/**
- * 从捕获记录构造「缓存结构」样本。
- *
- * 账本里唯一可跨记录比较的请求不变量是**规范化请求体指纹**（requestHash），
- * 这里把它作为稳定前缀指纹的近似口径（docs/04 §3.1 的规范化口径一致）。
- */
-export function cacheSampleOf(record: VerifiableRecord): CacheStructure | undefined {
-  if (record.requestHash === undefined) return undefined;
-  return { stablePrefixFingerprint: record.requestHash };
+  return { ok: true, snippet: { text: snippet } };
 }
 
 /* ------------------------------------------------------------------ *
@@ -305,11 +282,68 @@ export function differenceFieldName(path: string): string {
   return path;
 }
 
-/** 结论文案。 */
-function verdictText(verdict: L1Verdict, differenceCount: number): string {
-  if (verdict === "equivalent") return "一致";
-  if (verdict === "different") return `不一致（${differenceCount} 处差异）`;
-  return "无法判定（证据不足，不下断言）";
+/**
+ * 总体结论文案。
+ *
+ * - `inconclusive` → **证据不足**（与「未比对（无数据）」是两态，不下断言）；
+ * - 指纹相同 → 一致；
+ * - 指纹不同但可比结构一致 → 「结构一致、指纹不同（易变字段差异）」；
+ * - 其余 → 不一致（N 处差异）。
+ */
+function conclusionText(comparison: EvidenceComparison): string {
+  if (comparison.verdict === "inconclusive") {
+    return "证据不足（inconclusive，不下断言）";
+  }
+  if (comparison.verdict === "equivalent") return "一致";
+  if (
+    comparison.fingerprintComparable &&
+    !comparison.fingerprintSame &&
+    comparison.structure.compared &&
+    comparison.structure.verdict === "equivalent"
+  ) {
+    return "结构一致、指纹不同（易变字段差异）";
+  }
+  return `不一致（${comparison.differences.length} 处差异）`;
+}
+
+/** 「请求结构」维度文案。 */
+function structureStatusText(
+  comparison: EvidenceComparison,
+  reason: string | undefined,
+): string {
+  const structure = comparison.structure;
+  if (comparison.fingerprintSame) return "一致（同一请求指纹）";
+  if (!structure.compared) {
+    return `未比对（无数据）：${reason ?? "两侧均未提供可比对的骨架片段"}`;
+  }
+  if (structure.verdict === "equivalent") {
+    return structure.truncated
+      ? "一致（依据截断片段，完整结构未验证）"
+      : "一致（字段结构逐项比对，0 处差异）";
+  }
+  if (structure.verdict === "different") {
+    return `不一致（${structure.differences.length} 处差异）`;
+  }
+  return `证据不足（inconclusive）：片段被截断，无法定位字段差异（首个分叉偏移 ${structure.divergenceOffset ?? 0} 字节）`;
+}
+
+/** 「缓存结构」维度文案。 */
+function cacheStatusText(comparison: EvidenceComparison): string {
+  if (!comparison.fingerprintComparable) {
+    return "未比对（无数据）：账本里没有请求体指纹";
+  }
+  if (comparison.fingerprintSame) return "一致（等价缓存命中）";
+  const structure = comparison.structure;
+  if (structure.compared && structure.verdict === "equivalent") {
+    return "指纹不同，但可比结构一致";
+  }
+  if (structure.compared && structure.verdict === "inconclusive") {
+    return "指纹不同，但可比结构无法确认（证据不足）";
+  }
+  if (!structure.compared) {
+    return "指纹不同（结构未比对，无法定位差异位置）";
+  }
+  return `不一致（${comparison.cacheDifferences.length} 处差异）`;
 }
 
 /** 候选 id 小标题（没有可验证记录时不写「最近 0 条」）。 */
@@ -409,15 +443,14 @@ export function renderInconclusiveText(
 export function renderComparisonText(input: {
   target: VerifiableRecord;
   baseline: VerifiableRecord;
-  verdict: L1Verdict;
-  toolDifferences: readonly Difference[];
-  cacheDifferences: readonly Difference[];
+  comparison: EvidenceComparison;
   structureReason?: string;
-  cacheComparable: boolean;
   fingerprintMatches: number;
   sameFingerprintEarlier: number;
 }): string {
-  const differenceCount = input.toolDifferences.length + input.cacheDifferences.length;
+  const comparison = input.comparison;
+  const structure = comparison.structure;
+  const differenceCount = comparison.differences.length;
   const lines = [HEADER];
 
   lines.push(`目标记录：${recordLine(input.target)}`);
@@ -426,51 +459,45 @@ export function renderComparisonText(input: {
     lines.push(`提示：该请求指纹在账本里出现 ${input.fingerprintMatches} 次，本条取最近一条。`);
   }
 
-  lines.push(`结论：${verdictText(input.verdict, differenceCount)}`);
+  lines.push(`结论：${conclusionText(comparison)}`);
   lines.push("逐项结果：");
 
-  if (input.structureReason !== undefined) {
-    lines.push(`  · 请求结构（归一化骨架，不含明文）：未比对（${input.structureReason}）`);
-  } else {
-    lines.push(
-      input.toolDifferences.length === 0
-        ? "  · 请求结构（归一化骨架，不含明文）：一致"
-        : `  · 请求结构（归一化骨架，不含明文）：不一致（${input.toolDifferences.length} 处差异）`,
-    );
-  }
+  lines.push(
+    `  · 请求结构（归一化骨架，不含明文）：${structureStatusText(comparison, input.structureReason)}`,
+  );
+  lines.push(
+    `  · 缓存结构（stablePrefixFingerprint ← 账本 requestHash）：${cacheStatusText(comparison)}`,
+  );
 
-  if (!input.cacheComparable) {
-    lines.push("  · 缓存结构（stablePrefixFingerprint ← 账本 requestHash）：未比对（账本里没有请求体指纹）");
-  } else {
-    lines.push(
-      input.cacheDifferences.length === 0
-        ? "  · 缓存结构（stablePrefixFingerprint ← 账本 requestHash）：一致（等价缓存命中）"
-        : `  · 缓存结构（stablePrefixFingerprint ← 账本 requestHash）：不一致（${input.cacheDifferences.length} 处差异）`,
-    );
-  }
-
-  if (differenceCount === 0) {
+  if (differenceCount === 0 && structure.divergenceOffset === undefined) {
     lines.push("差异明细：无");
   } else {
     lines.push("差异明细：");
-    for (const difference of input.toolDifferences) {
+    for (const difference of structure.differences) {
       lines.push(
         `  · ${differenceFieldName(difference.path)}：${difference.kind}` +
           `（前值 ${summarizeValue(difference.expected)}，现值 ${summarizeValue(difference.actual)}）`,
       );
     }
-    for (const difference of input.cacheDifferences) {
+    for (const difference of comparison.cacheDifferences) {
       lines.push(
         `  · ${differenceFieldName(difference.path)}：${difference.kind}` +
           `（前值 ${summarizeValue(difference.expected)}，现值 ${summarizeValue(difference.actual)}）`,
+      );
+    }
+    if (structure.divergenceOffset !== undefined) {
+      lines.push(
+        `  · 骨架片段：首个分叉偏移 ${structure.divergenceOffset} 字节（片段被截断，无法定位字段差异）`,
       );
     }
   }
 
-  const redundant =
-    input.verdict === "equivalent" &&
-    input.toolDifferences.length === 0 &&
-    input.cacheDifferences.length === 0;
+  lines.push("证据：");
+  for (const line of comparison.evidence) {
+    lines.push(`  · ${line}`);
+  }
+
+  const redundant = comparison.verdict === "equivalent" && differenceCount === 0;
   if (redundant) {
     lines.push("重复劳动判定：是（与紧邻的前序请求完全一致，第二次可省）");
   } else if (input.sameFingerprintEarlier > 0) {
@@ -534,33 +561,27 @@ export function collectVerifyReport(input: VerifyCommandInput): VerifyCommandRep
     };
   }
 
-  const beforeStructure = structureSampleOf(baseline);
-  const afterStructure = structureSampleOf(target);
-  const beforeCache = cacheSampleOf(baseline);
-  const afterCache = cacheSampleOf(target);
+  const beforeSnippet = structureSnippetOf(baseline);
+  const afterSnippet = structureSnippetOf(target);
 
-  const before: L1Sample = {
-    label: baseline.messageId,
-    ...(beforeStructure.ok ? { toolCalls: beforeStructure.toolCalls } : {}),
-    ...(beforeCache === undefined ? {} : { cache: beforeCache }),
-  };
-  const after: L1Sample = {
-    label: target.messageId,
-    ...(afterStructure.ok ? { toolCalls: afterStructure.toolCalls } : {}),
-    ...(afterCache === undefined ? {} : { cache: afterCache }),
-  };
-
-  const result = verifyL1({
-    before,
-    after,
-    compareOptions: { compareName: false, compareIds: false },
-  });
+  const comparison = compareRequestEvidence(
+    {
+      ...(baseline.requestHash === undefined
+        ? {}
+        : { requestHash: baseline.requestHash }),
+      ...(beforeSnippet.ok ? { snippet: beforeSnippet.snippet.text } : {}),
+    },
+    {
+      ...(target.requestHash === undefined ? {} : { requestHash: target.requestHash }),
+      ...(afterSnippet.ok ? { snippet: afterSnippet.snippet.text } : {}),
+    },
+  );
 
   const structureReason =
-    !beforeStructure.ok
-      ? `对照记录：${beforeStructure.reason}`
-      : !afterStructure.ok
-        ? `目标记录：${afterStructure.reason}`
+    !beforeSnippet.ok
+      ? `对照记录：${beforeSnippet.reason}`
+      : !afterSnippet.ok
+        ? `目标记录：${afterSnippet.reason}`
         : undefined;
 
   const sameFingerprintEarlier =
@@ -573,16 +594,18 @@ export function collectVerifyReport(input: VerifyCommandInput): VerifyCommandRep
   const text = renderComparisonText({
     target,
     baseline,
-    verdict: result.verdict,
-    toolDifferences: result.toolDifferences,
-    cacheDifferences: result.cacheDifferences,
+    comparison,
     ...(structureReason === undefined ? {} : { structureReason }),
-    cacheComparable: beforeCache !== undefined && afterCache !== undefined,
     fingerprintMatches: lookup.fingerprintMatches,
     sameFingerprintEarlier,
   });
 
-  return { text, verdict: result.verdict, differences: result.differences, ok: true };
+  return {
+    text,
+    verdict: comparison.verdict,
+    differences: comparison.differences,
+    ok: true,
+  };
 }
 
 /** 生成 `/verify` 的输出文案。 */

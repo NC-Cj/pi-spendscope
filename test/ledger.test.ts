@@ -217,6 +217,87 @@ test("采集映射：assistant 消息 → usage 事件，压缩条目 → compac
   assert.equal(buildCompactionEvent({ id: "abc123" }, "sess-1"), null);
 });
 
+test("T-029 ① compaction 事件：opts 显式提供 provider/model → 取 opts 值且不标模型未知", () => {
+  const event = buildCompactionEvent(
+    {
+      id: "abc123",
+      timestamp: "2026-12-10T10:05:00.000Z",
+      usage: { input: 20000, output: 500, cost: { total: 0.5, input: 0.4, output: 0.1 } },
+    },
+    "sess-1",
+    { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
+  );
+  assert.ok(event);
+  assert.equal(event.kind, "compaction");
+  assert.equal(event.provider, "minimax-cn");
+  assert.equal(event.model, "MiniMax-M3.1-Flash");
+  assert.notEqual(event.modelUnknown, true);
+});
+
+test("T-029 ② compaction 事件：无 opts 但 entry 带 provider/model → 取 entry 值", () => {
+  const event = buildCompactionEvent(
+    {
+      id: "abc123",
+      timestamp: "2026-12-10T10:05:00.000Z",
+      provider: "anthropic",
+      model: "claude-opus-5",
+      usage: { input: 20000, output: 500, cost: { total: 0.5, input: 0.4, output: 0.1 } },
+    },
+    "sess-1",
+  );
+  assert.ok(event);
+  assert.equal(event.provider, "anthropic");
+  assert.equal(event.model, "claude-opus-5");
+  assert.notEqual(event.modelUnknown, true);
+});
+
+test("T-029 ③ compaction 事件：opts 优先于 entry（opts 覆盖 entry 的同名字段）", () => {
+  const event = buildCompactionEvent(
+    {
+      id: "abc123",
+      provider: "anthropic",
+      model: "claude-opus-5",
+      usage: { input: 20000, output: 500, cost: { total: 0.5, input: 0.4, output: 0.1 } },
+    },
+    "sess-1",
+    { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
+  );
+  assert.ok(event);
+  assert.equal(event.provider, "minimax-cn");
+  assert.equal(event.model, "MiniMax-M3.1-Flash");
+  assert.notEqual(event.modelUnknown, true);
+});
+
+test("T-029 ④ compaction 事件：provider/model 都取不到 → unknown 且标模型未知，金额不变", () => {
+  const event = buildCompactionEvent(
+    {
+      id: "abc123",
+      timestamp: "2026-12-10T10:05:00.000Z",
+      usage: { input: 20000, output: 500, cost: { total: 0.5, input: 0.4, output: 0.1 } },
+    },
+    "sess-1",
+  );
+  assert.ok(event);
+  assert.equal(event.provider, "unknown");
+  assert.equal(event.model, "unknown");
+  assert.equal(event.modelUnknown, true);
+  // 模型未知不得改变金额口径：压缩金额仍按 usage.cost 正常记账。
+  assert.equal(event.cost.total, 0.5);
+  assert.equal(aggregate([event]).compaction.totalCost, 0.5);
+  assert.equal(aggregate([event]).compaction.count, 1);
+});
+
+test("T-029 ⑤ compaction 事件：无 usage → 仍返回 null（既有行为不变）", () => {
+  assert.equal(buildCompactionEvent({ id: "abc123" }, "sess-1"), null);
+  assert.equal(
+    buildCompactionEvent({ id: "abc123" }, "sess-1", {
+      provider: "minimax-cn",
+      model: "MiniMax-M3.1-Flash",
+    }),
+    null,
+  );
+});
+
 test("入口钩子绑定：message_end / session_compact 落到账本文件", () => {
   const workdir = mkdtempSync(path.join(tmpdir(), "pi-spendscope-hook-"));
   try {

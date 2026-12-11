@@ -22,7 +22,10 @@ import {
   DENY_NETWORK_TRANSPORT,
   cacheStructureFromPayload,
   compareCacheStructure,
+  compareRequestEvidence,
+  compareStructureSnippets,
   compareToolCalls,
+  firstDivergenceOffset,
   verifyL1,
   type CacheStructure,
   type Difference,
@@ -710,6 +713,218 @@ test("T-023 附加：与紧邻前序不同、但同一请求指纹前面出现�
     const text = runVerifyCommand({ cwd, env: {}, args: "cap:3" });
     assert.ok(text.includes("结论：不一致"), text);
     assert.ok(text.includes("重复劳动判定：是（同一请求指纹在前面已出现 1 次"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ * T-028 hash 捕获模式下的请求结构比对
+ *
+ * 覆盖验收点：
+ * ① 两侧片段可完整解析 → 字段级差异（missing / extra / type-mismatch）；
+ * ② 片段被截断但两侧文本相同 → 判「一致（依据截断片段，完整结构未验证）」；
+ * ③ 片段被截断且两侧不同 → 证据不足（inconclusive）+ 首个分叉字节偏移，**不硬判「不一致」**；
+ * ④ requestHash 相同 → 结构维度直接判「一致（同一请求指纹）」；
+ * ⑤ requestHash 不同但可比结构一致 → 「结构一致、指纹不同（易变字段差异）」；
+ * ⑥ 两侧都没有片段 / 指纹 → 「未比对（无数据）」，与「证据不足」区分。
+ * ------------------------------------------------------------------ */
+
+/** hash 模式下的截断片段（200 字节截断 → 不是合法 JSON）。 */
+const TRUNCATED_A = '{"messages":[{"role":"<str>","content":[{"text":"<str>"';
+const TRUNCATED_B = '{"messages":[{"role":"<num>","content":[{"text":"<str>"';
+
+test("T-028 ① 两侧片段可完整解析 → 字段级差异（missing）", () => {
+  const result = compareRequestEvidence(
+    { requestHash: "sha256:aaaa1111", snippet: SKELETON_A },
+    { requestHash: "sha256:bbbb2222", snippet: SKELETON_B },
+  );
+  assert.equal(result.verdict, "different");
+  assert.equal(result.structure.compared, true);
+  assert.equal(result.structure.truncated, false);
+  const missing = result.structure.differences.find(
+    (difference) =>
+      difference.path.endsWith("messages[0].role") && difference.kind === "missing",
+  );
+  assert.ok(missing, JSON.stringify(result.structure.differences));
+});
+
+test("T-028 ① 类型占位符变化 → type-mismatch（而非 value-mismatch）", () => {
+  const result = compareStructureSnippets(
+    { text: '{"messages":[{"role":"<str>"}]}' },
+    { text: '{"messages":[{"role":"<num>"}]}' },
+  );
+  assert.equal(result.verdict, "different");
+  const difference = result.differences.find((item) =>
+    item.path.endsWith("messages[0].role"),
+  );
+  assert.ok(difference, JSON.stringify(result.differences));
+  assert.equal(difference.kind, "type-mismatch");
+});
+
+test("T-028 ② 片段被截断但两侧文本相同 → 一致（完整结构未验证）", () => {
+  const result = compareRequestEvidence(
+    { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_A },
+    { requestHash: "sha256:bbbb2222", snippet: TRUNCATED_A },
+  );
+  assert.equal(result.structure.verdict, "equivalent");
+  assert.equal(result.structure.truncated, true);
+  assert.ok(
+    result.evidence.some((line) => line.includes("截断")),
+    JSON.stringify(result.evidence),
+  );
+});
+
+test("T-028 ③ 片段被截断且两侧不同 → 证据不足，不下「不一致」断言", () => {
+  const result = compareRequestEvidence(
+    { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_A },
+    { requestHash: "sha256:bbbb2222", snippet: TRUNCATED_B },
+  );
+  assert.equal(result.verdict, "inconclusive");
+  assert.equal(result.structure.verdict, "inconclusive");
+  assert.equal(result.structure.differences.length, 0);
+  assert.equal(typeof result.structure.divergenceOffset, "number");
+  assert.ok(
+    result.evidence.some((line) => line.includes("无法定位字段差异")),
+    JSON.stringify(result.evidence),
+  );
+});
+
+test("T-028 ③ 首个分叉字节偏移：相同 → -1；前缀 → 较短一侧字节数", () => {
+  assert.equal(firstDivergenceOffset("abc", "abc"), -1);
+  assert.equal(firstDivergenceOffset("abc", "abcd"), 3);
+  assert.equal(firstDivergenceOffset("abcd", "abc"), 3);
+  assert.equal(firstDivergenceOffset("axc", "ayc"), 1);
+});
+
+test("T-028 ④ requestHash 相同 → 结构维度直接判一致", () => {
+  const result = compareRequestEvidence(
+    { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_A },
+    { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_B },
+  );
+  assert.equal(result.verdict, "equivalent");
+  assert.equal(result.fingerprintSame, true);
+});
+
+test("T-028 ⑤ 指纹不同但可比结构一致 → 结构一致、指纹不同", () => {
+  const result = compareRequestEvidence(
+    { requestHash: "sha256:aaaa1111", snippet: SKELETON_A },
+    { requestHash: "sha256:bbbb2222", snippet: SKELETON_A },
+  );
+  assert.equal(result.structure.verdict, "equivalent");
+  assert.equal(result.fingerprintComparable, true);
+  assert.equal(result.fingerprintSame, false);
+  assert.ok(
+    result.evidence.some((line) => line.includes("指纹不同，但可比结构一致")),
+    JSON.stringify(result.evidence),
+  );
+});
+
+test("T-028 ⑥ 两侧都没有片段 / 指纹 → 未比对（无数据）", () => {
+  const result = compareRequestEvidence({}, {});
+  assert.equal(result.structure.compared, false);
+  assert.equal(result.verdict, "inconclusive");
+  assert.equal(result.fingerprintComparable, false);
+});
+
+test("T-028 命令层：截断片段不同 → 输出「证据不足」而非「不一致」", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: TRUNCATED_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: TRUNCATED_B,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(text.includes("结论：证据不足"), text);
+    assert.ok(!text.includes("结论：不一致"), text);
+    assert.ok(text.includes("无法定位字段差异"), text);
+    assert.ok(text.includes("首个分叉偏移"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-028 命令层：指纹相同 → 「一致（同一请求指纹）」", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: TRUNCATED_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: TRUNCATED_B,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(text.includes("结论：一致"), text);
+    assert.ok(text.includes("一致（同一请求指纹）"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-028 命令层：指纹不同但结构一致 → 「结构一致、指纹不同」", () => {
+  const events = [
+    captureEvent({
+      messageId: "cap:1",
+      ts: "2026-12-11T10:00:00.000Z",
+      requestHash: "sha256:aaaa1111",
+      snippet: SKELETON_A,
+    }),
+    captureEvent({
+      messageId: "cap:2",
+      ts: "2026-12-11T10:05:00.000Z",
+      requestHash: "sha256:bbbb2222",
+      snippet: SKELETON_A,
+    }),
+  ];
+  const { cwd, cleanup } = withTempLedger(events);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(text.includes("结论：结构一致、指纹不同"), text);
+    assert.ok(text.includes("指纹不同，但可比结构一致"), text);
+    assert.ok(!text.includes("不一致（"), text);
+  } finally {
+    cleanup();
+  }
+});
+
+test("T-028 命令层：没有片段 / 指纹 → 「未比对（无数据）」", () => {
+  const bare = (messageId: string, ts: string): SpendEvent =>
+    createSpendEvent({
+      kind: "capture",
+      sessionId: "sess-1",
+      messageId,
+      ts,
+      provider: "openai",
+      model: "gpt-x",
+      captureMode: "hash",
+      callSite: "tool:read_file",
+    });
+  const { cwd, cleanup } = withTempLedger([
+    bare("cap:1", "2026-12-11T10:00:00.000Z"),
+    bare("cap:2", "2026-12-11T10:05:00.000Z"),
+  ]);
+  try {
+    const text = runVerifyCommand({ cwd, env: {}, args: "cap:2" });
+    assert.ok(text.includes("未比对（无数据）"), text);
+    assert.ok(text.includes("证据不足"), text);
   } finally {
     cleanup();
   }
