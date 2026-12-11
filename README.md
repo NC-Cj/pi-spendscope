@@ -50,6 +50,22 @@ pi list
 pi remove ./
 ```
 
+不想改用户级 `settings.json` 时，可以用 Pi 的**全局扩展目录**（推荐给 pi-web 用户）：
+
+```bash
+# 复制到全局扩展目录（Pi 会自动发现 ~/.pi/agent/extensions/<name>/）
+mkdir -p ~/.pi/agent/extensions/pi-spendscope
+cp -r ./index.ts ./lib ./commands ./package.json ~/.pi/agent/extensions/pi-spendscope/
+
+# 卸载：直接删掉目录
+rm -rf ~/.pi/agent/extensions/pi-spendscope
+```
+
+> pi-web 与 pi CLI 共用同一个 `agentDir`（默认 `~/.pi/agent`）和同一套扩展加载器，
+> 因此上面两种方式**在 pi-web 里同样生效**：斜杠命令、状态栏与 Top3 widget 都能用，
+> 不需要切到 CLI。（例外：pi-web 的 chat-only 模式与部分子代理会话不加载普通扩展。）
+> 账本按会话工作目录隔离，落盘在 `<cwd>/.pi/spendscope/ledger.jsonl`。
+
 包清单（`package.json`）：
 
 ```json
