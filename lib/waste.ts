@@ -97,7 +97,7 @@ function evidenceDetail(finding: Finding): string {
   const evidence = finding.evidence;
   switch (evidence.kind) {
     case "prefix-drift": {
-      // T-027：证据按漂移子类型区分「稳定前缀真缩短」「请求被改写」与旧口径，
+      // 证据按漂移子类型区分「稳定前缀真缩短」「请求被改写」与旧口径，
       // 避免把真机上的累积式追加（不是漂移）说成漂移。
       if (evidence.driftKind === "shortened") {
         const previous = evidence.previousStablePrefixBytes

@@ -1,6 +1,6 @@
 /**
- * T-011 预算护栏自检：80%/100% 阈值、提醒节流、默认不阻断。
- * T-022 增量：月度外推（外推倍数）+ enforce 显式开关（二次确认）。
+ * 预算护栏自检：80%/100% 阈值、提醒节流、默认不阻断。
+ * 增量：月度外推（外推倍数）+ enforce 显式开关（二次确认）。
  * 运行：node --test test/budget.test.ts
  */
 import { test } from "node:test";
@@ -251,7 +251,7 @@ test("updateBudgetState 不修改入参状态", () => {
 });
 
 /* ------------------------------------------------------------------ *
- * T-022：月度外推 + enforce 显式开关
+ * 月度外推 + enforce 显式开关
  * ------------------------------------------------------------------ */
 
 /** 本月内的 6 个观测日（本地时间构造，避免时区偏移把事件挪到别的自然日）。 */
@@ -362,7 +362,7 @@ test("/budget 观测数据不足时不外推并给出说明", () => {
   assert.equal(report.periods.find((item) => item.period === "monthly")?.projection, null);
 });
 
-test("T-026 小额已用不再显示 $0.00（自适应精度）", () => {
+test("小额已用不再显示 $0.00（自适应精度）", () => {
   const events = [monthEvent(11, 0.0042)];
   const { report } = collectBudgetReport({
     cwd: tempCwd(),

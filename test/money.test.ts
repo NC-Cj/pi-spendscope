@@ -1,5 +1,5 @@
 /**
- * T-026 金额自适应精度自检（`lib/money.ts`）。
+ * 金额自适应精度自检（`lib/money.ts`）。
  *
  * 运行：node --test test/money.test.ts
  *

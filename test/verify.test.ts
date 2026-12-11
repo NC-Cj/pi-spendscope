@@ -1,5 +1,5 @@
 /**
- * T-013 L1 确定性验证自检：工具调用参数逐项比对 + 缓存结构比对 + 「零外呼」断言。
+ * L1 确定性验证自检：工具调用参数逐项比对 + 缓存结构比对 + 「零外呼」断言。
  * 运行：node --test test/verify.test.ts
  *
  * 覆盖验收点：
@@ -412,7 +412,7 @@ test("verifyL1：纯函数确定性 —— 同样输入两次结果完全一致"
 });
 
 /* ------------------------------------------------------------------ *
- * T-023 `/verify` 命令层（L1 确定性比对输出）
+ * `/verify` 命令层（L1 确定性比对输出）
  *
  * 覆盖验收点：
  * ① 存在 id 且一致 → 输出含「结论：一致」；
@@ -482,12 +482,12 @@ function withTempLedger(events: readonly SpendEvent[]): {
   };
 }
 
-test("T-023 命令元信息：命令名与描述", () => {
+test("命令元信息：命令名与描述", () => {
   assert.equal(VERIFY_COMMAND_NAME, "verify");
   assert.ok(VERIFY_COMMAND_DESCRIPTION.includes("L1"));
 });
 
-test("T-023 ① 存在 id 且一致 → 输出「结论：一致」", () => {
+test("① 存在 id 且一致 → 输出「结论：一致」", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -514,7 +514,7 @@ test("T-023 ① 存在 id 且一致 → 输出「结论：一致」", () => {
   }
 });
 
-test("T-023 ② 存在 id 且有差异 → 输出差异类型与具体差异字段名", () => {
+test("② 存在 id 且有差异 → 输出差异类型与具体差异字段名", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -545,7 +545,7 @@ test("T-023 ② 存在 id 且有差异 → 输出差异类型与具体差异字�
   }
 });
 
-test("T-023 ③ 未知 id → 友好提示，不抛错", () => {
+test("③ 未知 id → 友好提示，不抛错", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -565,7 +565,7 @@ test("T-023 ③ 未知 id → 友好提示，不抛错", () => {
   }
 });
 
-test("T-023 ④ 无参数 → 列出候选 id", () => {
+test("④ 无参数 → 列出候选 id", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -591,7 +591,7 @@ test("T-023 ④ 无参数 → 列出候选 id", () => {
   }
 });
 
-test("T-023 ⑤ 外呼 0 次（命令层不联网、不发起 provider 请求）", () => {
+test("⑤ 外呼 0 次（命令层不联网、不发起 provider 请求）", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -636,7 +636,7 @@ test("T-023 ⑤ 外呼 0 次（命令层不联网、不发起 provider 请求）
   }
 });
 
-test("T-023 附加：没有对照记录 → 证据不足，不下断言", () => {
+test("附加：没有对照记录 → 证据不足，不下断言", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -656,7 +656,7 @@ test("T-023 附加：没有对照记录 → 证据不足，不下断言", () => 
   }
 });
 
-test("T-023 附加：full 模式明文片段不解析、不展示", () => {
+test("附加：full 模式明文片段不解析、不展示", () => {
   const secret = "SECRET-PLAINTEXT-USER-DATA";
   const events = [
     captureEvent({
@@ -687,7 +687,7 @@ test("T-023 附加：full 模式明文片段不解析、不展示", () => {
   }
 });
 
-test("T-023 附加：与紧邻前序不同、但同一请求指纹前面出现过 → 仍判定为重复劳动", () => {
+test("附加：与紧邻前序不同、但同一请求指纹前面出现过 → 仍判定为重复劳动", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -719,7 +719,7 @@ test("T-023 附加：与紧邻前序不同、但同一请求指纹前面出现�
 });
 
 /* ------------------------------------------------------------------ *
- * T-028 hash 捕获模式下的请求结构比对
+ * hash 捕获模式下的请求结构比对
  *
  * 覆盖验收点：
  * ① 两侧片段可完整解析 → 字段级差异（missing / extra / type-mismatch）；
@@ -734,7 +734,7 @@ test("T-023 附加：与紧邻前序不同、但同一请求指纹前面出现�
 const TRUNCATED_A = '{"messages":[{"role":"<str>","content":[{"text":"<str>"';
 const TRUNCATED_B = '{"messages":[{"role":"<num>","content":[{"text":"<str>"';
 
-test("T-028 ① 两侧片段可完整解析 → 字段级差异（missing）", () => {
+test("① 两侧片段可完整解析 → 字段级差异（missing）", () => {
   const result = compareRequestEvidence(
     { requestHash: "sha256:aaaa1111", snippet: SKELETON_A },
     { requestHash: "sha256:bbbb2222", snippet: SKELETON_B },
@@ -749,7 +749,7 @@ test("T-028 ① 两侧片段可完整解析 → 字段级差异（missing）", (
   assert.ok(missing, JSON.stringify(result.structure.differences));
 });
 
-test("T-028 ① 类型占位符变化 → type-mismatch（而非 value-mismatch）", () => {
+test("① 类型占位符变化 → type-mismatch（而非 value-mismatch）", () => {
   const result = compareStructureSnippets(
     { text: '{"messages":[{"role":"<str>"}]}' },
     { text: '{"messages":[{"role":"<num>"}]}' },
@@ -762,7 +762,7 @@ test("T-028 ① 类型占位符变化 → type-mismatch（而非 value-mismatch�
   assert.equal(difference.kind, "type-mismatch");
 });
 
-test("T-028 ② 片段被截断但两侧文本相同 → 一致（完整结构未验证）", () => {
+test("② 片段被截断但两侧文本相同 → 一致（完整结构未验证）", () => {
   const result = compareRequestEvidence(
     { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_A },
     { requestHash: "sha256:bbbb2222", snippet: TRUNCATED_A },
@@ -775,7 +775,7 @@ test("T-028 ② 片段被截断但两侧文本相同 → 一致（完整结构�
   );
 });
 
-test("T-028 ③ 片段被截断且两侧不同 → 证据不足，不下「不一致」断言", () => {
+test("③ 片段被截断且两侧不同 → 证据不足，不下「不一致」断言", () => {
   const result = compareRequestEvidence(
     { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_A },
     { requestHash: "sha256:bbbb2222", snippet: TRUNCATED_B },
@@ -790,14 +790,14 @@ test("T-028 ③ 片段被截断且两侧不同 → 证据不足，不下「不�
   );
 });
 
-test("T-028 ③ 首个分叉字节偏移：相同 → -1；前缀 → 较短一侧字节数", () => {
+test("③ 首个分叉字节偏移：相同 → -1；前缀 → 较短一侧字节数", () => {
   assert.equal(firstDivergenceOffset("abc", "abc"), -1);
   assert.equal(firstDivergenceOffset("abc", "abcd"), 3);
   assert.equal(firstDivergenceOffset("abcd", "abc"), 3);
   assert.equal(firstDivergenceOffset("axc", "ayc"), 1);
 });
 
-test("T-028 ④ requestHash 相同 → 结构维度直接判一致", () => {
+test("④ requestHash 相同 → 结构维度直接判一致", () => {
   const result = compareRequestEvidence(
     { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_A },
     { requestHash: "sha256:aaaa1111", snippet: TRUNCATED_B },
@@ -806,7 +806,7 @@ test("T-028 ④ requestHash 相同 → 结构维度直接判一致", () => {
   assert.equal(result.fingerprintSame, true);
 });
 
-test("T-028 ⑤ 指纹不同但可比结构一致 → 结构一致、指纹不同", () => {
+test("⑤ 指纹不同但可比结构一致 → 结构一致、指纹不同", () => {
   const result = compareRequestEvidence(
     { requestHash: "sha256:aaaa1111", snippet: SKELETON_A },
     { requestHash: "sha256:bbbb2222", snippet: SKELETON_A },
@@ -820,14 +820,14 @@ test("T-028 ⑤ 指纹不同但可比结构一致 → 结构一致、指纹不�
   );
 });
 
-test("T-028 ⑥ 两侧都没有片段 / 指纹 → 未比对（无数据）", () => {
+test("⑥ 两侧都没有片段 / 指纹 → 未比对（无数据）", () => {
   const result = compareRequestEvidence({}, {});
   assert.equal(result.structure.compared, false);
   assert.equal(result.verdict, "inconclusive");
   assert.equal(result.fingerprintComparable, false);
 });
 
-test("T-028 命令层：截断片段不同 → 输出「证据不足」而非「不一致」", () => {
+test("命令层：截断片段不同 → 输出「证据不足」而非「不一致」", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -854,7 +854,7 @@ test("T-028 命令层：截断片段不同 → 输出「证据不足」而非「
   }
 });
 
-test("T-028 命令层：指纹相同 → 「一致（同一请求指纹）」", () => {
+test("命令层：指纹相同 → 「一致（同一请求指纹）」", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -879,7 +879,7 @@ test("T-028 命令层：指纹相同 → 「一致（同一请求指纹）」", 
   }
 });
 
-test("T-028 命令层：指纹不同但结构一致 → 「结构一致、指纹不同」", () => {
+test("命令层：指纹不同但结构一致 → 「结构一致、指纹不同」", () => {
   const events = [
     captureEvent({
       messageId: "cap:1",
@@ -905,7 +905,7 @@ test("T-028 命令层：指纹不同但结构一致 → 「结构一致、指纹
   }
 });
 
-test("T-028 命令层：没有片段 / 指纹 → 「未比对（无数据）」", () => {
+test("命令层：没有片段 / 指纹 → 「未比对（无数据）」", () => {
   const bare = (messageId: string, ts: string): SpendEvent =>
     createSpendEvent({
       kind: "capture",

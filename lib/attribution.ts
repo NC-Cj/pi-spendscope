@@ -13,7 +13,7 @@
  * - 缓存是否启用、provider 是否支持缓存、请求体字节数、TTL 档位等全部由调用方注入；
  * - 金额一律「目录估算」口径（`costBasis = "catalog-estimate"`）；
  * - 这里只产出「受影响金额」与「乘性复合后的确定节省上限」，
- *   单价与各 provider 的倍率公式由 lib/savings.ts（T-009）落地。
+ *   单价与各 provider 的倍率公式由 lib/savings.ts 落地。
  */
 import type { VolatileReason } from "./prefix.ts";
 
@@ -503,7 +503,7 @@ function makePrefixDriftFinding(
 /**
  * prefix-drift：同 call site 相邻两请求之间，**可缓存前缀被破坏**。
  *
- * 【为什么改判定规则（T-027，真机 P1）】
+ * 【为什么改判定规则（真机 P1）】
  * 旧规则：公共前缀字节数 < 稳定前缀长度，且分叉点被判为易变内容 → 报漂移。
  * 真机上这条规则**恒成立**：Pi 的 provider 请求体是累积式的
  * （后一次 = 前一次 + 新增内容），分叉点必然落在末尾，于是每次请求都报一次

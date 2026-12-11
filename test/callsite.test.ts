@@ -1,5 +1,5 @@
 /**
- * T-006 call site 归组与公共前缀 / 分叉偏移自检。
+ * call site 归组与公共前缀 / 分叉偏移自检。
  * 运行：node --test test/callsite.test.ts
  *
  * 覆盖验收点：

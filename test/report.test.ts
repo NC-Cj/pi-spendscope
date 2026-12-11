@@ -1,5 +1,5 @@
 /**
- * T-010 报告导出（md / csv / html）与脱敏自检。
+ * 报告导出（md / csv / html）与脱敏自检。
  * 运行：node --test test/report.test.ts
  *
  * 覆盖验收点：
@@ -276,7 +276,7 @@ test("⑤ 金额格式正确（md / html 自适应精度，csv 至少四位小�
   const rows = parseCsv(csv);
   const total = rows.find((row) => row[1] === "总量");
   assert.ok(total !== undefined, "csv 缺总量行");
-  // T-026：csv 金额列保留 ≥4 位小数（机器可读场景，不能把小额外的信息舍掉）
+  // csv 金额列保留 ≥4 位小数（机器可读场景，不能把小额外的信息舍掉）
   assert.equal(total![4], "1.2300", "csv 金额应保留至少四位小数");
   const finding = rows.find((row) => row[0] === "finding");
   assert.ok(finding !== undefined, "csv 缺 finding 行");

@@ -1,5 +1,5 @@
 /**
- * T-002 账本自检：写入 / 去重 / 聚合口径 / 落盘位置。
+ * 账本自检：写入 / 去重 / 聚合口径 / 落盘位置。
  * 运行：node --test test/ledger.test.ts
  */
 import { test } from "node:test";
@@ -217,7 +217,7 @@ test("采集映射：assistant 消息 → usage 事件，压缩条目 → compac
   assert.equal(buildCompactionEvent({ id: "abc123" }, "sess-1"), null);
 });
 
-test("T-029 ① compaction 事件：opts 显式提供 provider/model → 取 opts 值且不标模型未知", () => {
+test("① compaction 事件：opts 显式提供 provider/model → 取 opts 值且不标模型未知", () => {
   const event = buildCompactionEvent(
     {
       id: "abc123",
@@ -234,7 +234,7 @@ test("T-029 ① compaction 事件：opts 显式提供 provider/model → 取 opt
   assert.notEqual(event.modelUnknown, true);
 });
 
-test("T-029 ② compaction 事件：无 opts 但 entry 带 provider/model → 取 entry 值", () => {
+test("② compaction 事件：无 opts 但 entry 带 provider/model → 取 entry 值", () => {
   const event = buildCompactionEvent(
     {
       id: "abc123",
@@ -251,7 +251,7 @@ test("T-029 ② compaction 事件：无 opts 但 entry 带 provider/model → �
   assert.notEqual(event.modelUnknown, true);
 });
 
-test("T-029 ③ compaction 事件：opts 优先于 entry（opts 覆盖 entry 的同名字段）", () => {
+test("③ compaction 事件：opts 优先于 entry（opts 覆盖 entry 的同名字段）", () => {
   const event = buildCompactionEvent(
     {
       id: "abc123",
@@ -268,7 +268,7 @@ test("T-029 ③ compaction 事件：opts 优先于 entry（opts 覆盖 entry 的
   assert.notEqual(event.modelUnknown, true);
 });
 
-test("T-029 ④ compaction 事件：provider/model 都取不到 → unknown 且标模型未知，金额不变", () => {
+test("④ compaction 事件：provider/model 都取不到 → unknown 且标模型未知，金额不变", () => {
   const event = buildCompactionEvent(
     {
       id: "abc123",
@@ -287,7 +287,7 @@ test("T-029 ④ compaction 事件：provider/model 都取不到 → unknown 且�
   assert.equal(aggregate([event]).compaction.count, 1);
 });
 
-test("T-029 ⑤ compaction 事件：无 usage → 仍返回 null（既有行为不变）", () => {
+test("⑤ compaction 事件：无 usage → 仍返回 null（既有行为不变）", () => {
   assert.equal(buildCompactionEvent({ id: "abc123" }, "sess-1"), null);
   assert.equal(
     buildCompactionEvent({ id: "abc123" }, "sess-1", {

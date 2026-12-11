@@ -1,5 +1,5 @@
 /**
- * T-001 骨架自检：入口签名 + 包元数据 + 目录约定。
+ * 骨架自检：入口签名 + 包元数据 + 目录约定。
  * 运行：node --test test/
  */
 import { test } from "node:test";
@@ -32,8 +32,8 @@ test("入口默认导出是工厂函数，可被 Pi 用 ExtensionAPI 桩调用",
   };
 
   assert.equal(piSpendscope(stubPi as never), undefined);
-  // T-002 起入口注册采集钩子：message_end（usage）+ session_compact（compaction）；
-  // T-005 起增加 before_provider_request（请求捕获 / 前缀指纹）。
+  // 入口注册采集钩子：message_end（usage）+ session_compact（compaction）；
+  // 另注册 before_provider_request（请求捕获 / 前缀指纹）。
   assert.deepEqual(registered, ["before_provider_request", "message_end", "session_compact"]);
 });
 

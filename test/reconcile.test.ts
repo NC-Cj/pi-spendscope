@@ -1,5 +1,5 @@
 /**
- * T-004 对账自检：与 Pi footer 对账 + 子代理 / compaction 去重。
+ * 对账自检：与 Pi footer 对账 + 子代理 / compaction 去重。
  * 运行：node --test test/reconcile.test.ts
  *
  * 覆盖：
@@ -337,7 +337,7 @@ test("对账文案展示总额、普通调用、压缩三行（压缩单列）",
   assert.match(text, /一致/);
 });
 
-test("T-026 /reconcile 小额金额不再被舍成 $0.00（差额按原始数值判定与展示）", () => {
+test("/reconcile 小额金额不再被舍成 $0.00（差额按原始数值判定与展示）", () => {
   const dir = mkdtempSync(join(tmpdir(), "spendscope-reconcile-"));
   try {
     const text = runReconcileCommand({

@@ -1,5 +1,5 @@
 /**
- * T-027 call site 归组 v2 + prefix-drift 降噪 自检。
+ * call site 归组 v2 + prefix-drift 降噪 自检。
  * 运行：node --test test/callsite-v2.test.ts
  *
  * 覆盖验收点：
@@ -112,8 +112,8 @@ function toRequest(
   };
 }
 
-test("T-027 ① 归组键以骨架 hash 为主、长度 ≤ 40、工具名只取摘要不拼全清单", () => {
-  const key = deriveCallSiteV2Key({ payload: piPayload("实现 T-027") });
+test("① 归组键以骨架 hash 为主、长度 ≤ 40、工具名只取摘要不拼全清单", () => {
+  const key = deriveCallSiteV2Key({ payload: piPayload("实现 call site v2") });
 
   assert.ok(key.startsWith("skel:"), `键应以骨架 hash 为主干，实际：${key}`);
   assert.ok(key.length <= MAX_CALLSITE_V2_LENGTH, `键长度必须 ≤ ${MAX_CALLSITE_V2_LENGTH}，实际：${key.length}`);
@@ -127,8 +127,8 @@ test("T-027 ① 归组键以骨架 hash 为主、长度 ≤ 40、工具名只取
   assert.ok(legacy.length > MAX_CALLSITE_V2_LENGTH);
 });
 
-test("T-027 ② 不同任务产生不同的键", () => {
-  const first = deriveCallSiteV2Key({ payload: piPayload("实现 T-027") });
+test("② 不同任务产生不同的键", () => {
+  const first = deriveCallSiteV2Key({ payload: piPayload("实现 call site v2") });
   const second = deriveCallSiteV2Key({ payload: piPayload("排查 /waste 归因塌缩") });
 
   assert.notEqual(first, second, "不同任务必须归到不同的 call site");
@@ -136,35 +136,35 @@ test("T-027 ② 不同任务产生不同的键", () => {
   assert.ok(second.length <= MAX_CALLSITE_V2_LENGTH);
 });
 
-test("T-027 ②b 同一任务的连续（累积式）请求保持同一个键", () => {
-  const first = deriveCallSiteV2Key({ payload: piPayload("实现 T-027") });
+test("②b 同一任务的连续（累积式）请求保持同一个键", () => {
+  const first = deriveCallSiteV2Key({ payload: piPayload("实现 call site v2") });
   const second = deriveCallSiteV2Key({
-    payload: piPayload("实现 T-027", ["先看现有实现"]),
+    payload: piPayload("实现 call site v2", ["先看现有实现"]),
   });
   const third = deriveCallSiteV2Key({
-    payload: piPayload("实现 T-027", ["先看现有实现", "开始改代码"]),
+    payload: piPayload("实现 call site v2", ["先看现有实现", "开始改代码"]),
   });
 
   assert.equal(first, second, "消息累积不得改变归组键");
   assert.equal(second, third, "消息累积不得改变归组键");
 });
 
-test("T-027 ②c 显式 callSite 优先；超长显式键截断到 40 字符", () => {
+test("②c 显式 callSite 优先；超长显式键截断到 40 字符", () => {
   const explicit = deriveCallSiteV2({
-    payload: piPayload("实现 T-027"),
+    payload: piPayload("实现 call site v2"),
     callSite: "my-explicit-site",
   });
   assert.equal(explicit.source, "explicit");
   assert.equal(explicit.callSite, "my-explicit-site");
 
   const long = deriveCallSiteV2({
-    payload: piPayload("实现 T-027"),
+    payload: piPayload("实现 call site v2"),
     callSite: "x".repeat(80),
   });
   assert.equal(long.callSite.length, MAX_CALLSITE_V2_LENGTH);
 });
 
-test("T-027 ②d 无身份信息时降级：工具摘要 → 时间桶（同窗沿用上一键）", () => {
+test("②d 无身份信息时降级：工具摘要 → 时间桶（同窗沿用上一键）", () => {
   const now = 1_700_000_000_000;
   const bucket = deriveCallSiteV2({ now, timeWindowMs: 2000 });
   assert.equal(bucket.source, "time");
@@ -187,26 +187,26 @@ test("T-027 ②d 无身份信息时降级：工具摘要 → 时间桶（同窗�
   assert.notEqual(nextWindow.callSite, bucket.callSite, "跨窗应换桶");
 });
 
-test("T-027 ②e 工具名摘要只取前 4 位 hex，且与清单顺序无关", () => {
+test("②e 工具名摘要只取前 4 位 hex，且与清单顺序无关", () => {
   const digest = toolNamesDigest(TOOL_NAMES);
   assert.equal(digest.length, 4);
   assert.equal(digest, toolNamesDigest([...TOOL_NAMES].reverse()));
 });
 
-test("T-027 ③ 累积式请求不再产生 prefix-drift finding", () => {
+test("③ 累积式请求不再产生 prefix-drift finding", () => {
   const tracker = new CallSiteTrackerV2();
   const first = tracker.observe({
-    payload: piPayload("实现 T-027"),
+    payload: piPayload("实现 call site v2"),
     ts: 1_000,
     sessionId: "session-1",
   });
   const second = tracker.observe({
-    payload: piPayload("实现 T-027", ["先看现有实现"]),
+    payload: piPayload("实现 call site v2", ["先看现有实现"]),
     ts: 2_000,
     sessionId: "session-1",
   });
   const third = tracker.observe({
-    payload: piPayload("实现 T-027", ["先看现有实现", "开始改代码"]),
+    payload: piPayload("实现 call site v2", ["先看现有实现", "开始改代码"]),
     ts: 3_000,
     sessionId: "session-1",
   });
@@ -235,16 +235,16 @@ test("T-027 ③ 累积式请求不再产生 prefix-drift finding", () => {
   assert.equal(byType(findings, "cold-start").length, 1);
 });
 
-test("T-027 ④ 前缀被改写（分叉点在中间）仍报 drift", () => {
+test("④ 前缀被改写（分叉点在中间）仍报 drift", () => {
   const tracker = new CallSiteTrackerV2();
   const first = tracker.observe({
-    payload: piPayload("实现 T-027", ["先看现有实现"]),
+    payload: piPayload("实现 call site v2", ["先看现有实现"]),
     ts: 1_000,
     sessionId: "session-1",
   });
   // 改写历史里的一条消息（不是追加）→ 分叉点落在请求体中间 → 真漂移。
   const rewritten = tracker.observe({
-    payload: piPayload("实现 T-027", ["先看现有实现（已被改写）"]),
+    payload: piPayload("实现 call site v2", ["先看现有实现（已被改写）"]),
     ts: 2_000,
     sessionId: "session-1",
   });
@@ -270,7 +270,7 @@ test("T-027 ④ 前缀被改写（分叉点在中间）仍报 drift", () => {
   assert.equal(drift.costBasis, "catalog-estimate");
 });
 
-test("T-027 ④b 稳定前缀显著缩短仍报 drift，证据含下降字节数与比例", () => {
+test("④b 稳定前缀显著缩短仍报 drift，证据含下降字节数与比例", () => {
   const prev: AttributionRequest = {
     callSite: "skel:0123456789ab~t7ac1",
     timestamp: "2026-12-11T11:00:00.000Z",
@@ -309,7 +309,7 @@ test("T-027 ④b 稳定前缀显著缩短仍报 drift，证据含下降字节数
   assert.ok(MIN_STABLE_PREFIX_DROP_BYTES > 0);
 });
 
-test("T-027 ④c 稳定前缀只缩短一点点时不报（避免 1 字节噪声回来）", () => {
+test("④c 稳定前缀只缩短一点点时不报（避免 1 字节噪声回来）", () => {
   const base = {
     callSite: "skel:0123456789ab~t7ac1",
     provider: "anthropic",
@@ -338,18 +338,18 @@ test("T-027 ④c 稳定前缀只缩短一点点时不报（避免 1 字节噪声
   );
 });
 
-test("T-027 ④d system 头被改写 → 骨架变了 → 归到新的 call site（冷启动而非同组漂移）", () => {
+test("④d system 头被改写 → 骨架变了 → 归到新的 call site（冷启动而非同组漂移）", () => {
   // 归组键含 system 头摘要（请求体骨架的一部分），因此 system 头变化意味着
   // 请求上下文变了，应当开一个新组，而不是留在旧组里报漂移。
-  const before = deriveCallSiteV2Key({ payload: piPayload("实现 T-027") });
+  const before = deriveCallSiteV2Key({ payload: piPayload("实现 call site v2") });
   const after = deriveCallSiteV2Key({
-    payload: piPayload("实现 T-027", [], { system: "You are pi, a coding agent (rewritten).\n" }),
+    payload: piPayload("实现 call site v2", [], { system: "You are pi, a coding agent (rewritten).\n" }),
   });
   assert.notEqual(before, after, "system 头改写后应开新 call site");
   assert.ok(after.length <= MAX_CALLSITE_V2_LENGTH);
 });
 
-test("T-027 ⑤ 旧调用方（没有「追加 vs 改写」信息）行为不变：仍按易变内容报漂移", () => {
+test("⑤ 旧调用方（没有「追加 vs 改写」信息）行为不变：仍按易变内容报漂移", () => {
   const request = (timestamp: string): AttributionRequest => ({
     callSite: "tool:read_file:ab12cd34",
     timestamp,
@@ -371,10 +371,10 @@ test("T-027 ⑤ 旧调用方（没有「追加 vs 改写」信息）行为不变
   assert.equal(drift.confidence, "high");
 });
 
-test("T-027 ⑥ 请求体形状：头部一致且消息序列为前缀 → 判定为追加", () => {
-  const base = piPayload("实现 T-027");
-  const grown = piPayload("实现 T-027", ["先看现有实现"]);
-  const changed = piPayload("实现 T-027", [], { system: "完全不同的 system 头\n" });
+test("⑥ 请求体形状：头部一致且消息序列为前缀 → 判定为追加", () => {
+  const base = piPayload("实现 call site v2");
+  const grown = piPayload("实现 call site v2", ["先看现有实现"]);
+  const changed = piPayload("实现 call site v2", [], { system: "完全不同的 system 头\n" });
 
   assert.equal(
     isAppendExtension(derivePayloadShape(base), derivePayloadShape(grown)),
@@ -387,7 +387,7 @@ test("T-027 ⑥ 请求体形状：头部一致且消息序列为前缀 → 判�
   );
 });
 
-test("T-027 ⑥b 同一输入两次推导结果一致（纯函数确定性）", () => {
-  const payload = piPayload("实现 T-027", ["先看现有实现"]);
+test("⑥b 同一输入两次推导结果一致（纯函数确定性）", () => {
+  const payload = piPayload("实现 call site v2", ["先看现有实现"]);
   assert.deepEqual(deriveCallSiteV2({ payload }), deriveCallSiteV2({ payload }));
 });

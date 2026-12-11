@@ -1,5 +1,5 @@
 /**
- * T-008 定价层自检：长上下文档（tiers）计价 + deepseek 峰/谷时段定价 + 价格来源标注。
+ * 定价层自检：长上下文档（tiers）计价 + deepseek 峰/谷时段定价 + 价格来源标注。
  * 运行：node --test test/pricing.test.ts
  */
 import { test } from "node:test";

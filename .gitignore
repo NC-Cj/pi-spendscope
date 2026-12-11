@@ -1,2 +1,10 @@
 node_modules/
+
+# 外部任务池工具的本地产物（与插件无关，不入库）
+.dsh/
+
+# 插件运行产物（本地账本与导出报告，不入库）
 .pi/spendscope/
+.pi/settings.json
+html/
+exports/

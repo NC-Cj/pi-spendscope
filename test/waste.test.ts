@@ -1,5 +1,5 @@
 /**
- * T-014 浪费归因自检：`/waste` 文案（含证据）+ widget Top3 + 定点提醒节流 + 空态 + 金额口径。
+ * 浪费归因自检：`/waste` 文案（含证据）+ widget Top3 + 定点提醒节流 + 空态 + 金额口径。
  * 运行：node --test test/waste.test.ts
  */
 import { test } from "node:test";
@@ -148,7 +148,7 @@ test("/waste 文案列出 findings，且每条含证据（call site、字节偏�
   assert.ok(text.indexOf("金额影响: $1.80") < text.indexOf("金额影响: $0.42"), text);
 });
 
-test("T-026 /waste 小额金额影响不再显示 $0.00（自适应精度）", () => {
+test("/waste 小额金额影响不再显示 $0.00（自适应精度）", () => {
   const events = [
     captureEvent({ messageId: "cap-1", ts: T1, callSite: "tool:read_file:ab12cd34" }),
     usageEvent({ messageId: "msg-1", ts: T2, cost: { total: 0.0042, input: 0.0042 } }),

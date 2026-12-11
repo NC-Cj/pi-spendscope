@@ -1,5 +1,5 @@
 /**
- * T-003 花费展示自检：今日 / 本会话汇总 + `/spend` 文案 + 状态栏文本 + 空态。
+ * 花费展示自检：今日 / 本会话汇总 + `/spend` 文案 + 状态栏文本 + 空态。
  * 运行：node --test test/spend.test.ts
  */
 import { test } from "node:test";
@@ -99,7 +99,7 @@ test("/spend 输出今日总额，数值与注入事件的 sum 相等", () => {
   assert.ok(text.includes(COST_BASIS_LABEL), "金额口径未标注「目录估算」");
 });
 
-test("T-026 小额花费不再显示 $0.00（自适应精度）", () => {
+test("小额花费不再显示 $0.00（自适应精度）", () => {
   const events = [usageEvent({ messageId: "msg-small", cost: { total: 0.0042 } as never })];
 
   const text = renderSpendReport({

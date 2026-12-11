@@ -1,5 +1,5 @@
 /**
- * T-012 Batch 候选建议自检：仅后台 call site、estimate 档、明示「无人等待」、
+ * Batch 候选建议自检：仅后台 call site、estimate 档、明示「无人等待」、
  * potential / do-not-quote、不进确定节省、限流阈值生效。
  * 运行：node --test test/batch.test.ts
  */

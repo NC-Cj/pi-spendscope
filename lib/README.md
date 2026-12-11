@@ -1,29 +1,29 @@
 # lib/ —— 插件内部模块
 
 按 `docs/04-设计方案.md` §6 的规划，这里放可复用的纯逻辑模块（每个模块一个文件）。
-下表列出**当前实际存在**的全部 lib 模块（`ls lib` 一一对应，共 16 个）：
+下表列出**当前实际存在**的全部 lib 模块（`ls lib` 一一对应，共 19 个）：
 
-| 模块 | 职责（一句话） | 对应任务 |
-|---|---|---|
-| `attribution.ts` | 请求序列 + 账本金额 → 可解释的浪费 findings（prefix-drift / cold-start / model-switch 等，带证据字段）。 | T-007 |
-| `batch.ts` | Batch（批处理）候选建议：只对「后台无人等待」的 call site 出 potential 建议（estimate 档）。 | T-012 |
-| `budget.ts` | 预算阈值判定（80% 提醒 / 100% 超限）、提醒节流与预算报告文案（默认只提醒不阻断）。 | T-011 |
-| `callsite.ts` | call site 归组键推断（三级优先级）+ 相邻请求归组 + 内存态前缀追踪器（无 IO）。 | T-006 |
-| `callsite-v2.ts` | call site v2 归组（骨架 hash 为主干，≤40 字符，工具名只取摘要）+ 累积式请求的「追加 vs 改写」判定与前缀漂移降噪。 | T-027 |
-| `collector.ts` | Pi 事件（`message_end` / `session_compact` / 请求捕获）→ 账本事件的宽松映射。 | T-002 |
-| `ledger-store.ts` | 账本落盘：JSONL 追加写 + 路径解析（`PI_SPENDSCOPE_DIR` 可覆盖）。 | T-002 |
-| `ledger.ts` | 账本核心纯函数：事件规范化、`(sessionId, messageId)` 去重、usage / compaction 分桶聚合。 | T-002 |
-| `money.ts` | 金额自适应精度格式化（≥$0.01 两位 / ≥$0.0001 四位 / 更小六位）+ CSV 用精确格式化。 | T-026 |
-| `prefix.ts` | 请求体规范化 + 前缀指纹 + 明文隔离 + 公共前缀 / 分叉字节偏移 / 易变内容分类。 | T-005 / T-006 |
-| `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖 → 兜底表）、tiers 长上下文档位与 deepseek 峰谷时段定价。 | T-008 |
-| `reconcile.ts` | 对账口径合计（usage + compaction）+ 子代理 / compaction 去重 + 与 Pi footer 比对。 | T-004 |
-| `report.ts` | md / csv / html 三格式报告导出与凭证脱敏（纯渲染 + 可选写盘）。 | T-010 |
-| `savings.ts` | 节省额计算与三档分档（determined / estimate / potential），按 provider 分别实现。 | T-009 |
-| `sessions.ts` | 扫描 Pi 会话目录、解析 JSONL、标注父子关系（只读，对账的输入源）；`collectReconcileInputScoped` 按 cwd 收敛对账范围。 | T-018 / T-025 |
-| `scope.ts` | 对账范围层：按会话 header 的 cwd 过滤会话（大小写不敏感 + 路径归一），纯函数。 | T-025 |
-| `spend.ts` | 今日 / 本会话花费汇总与文案格式化（含状态栏文案，纯函数）。 | T-003 |
-| `verify.ts` | L1 确定性验证：工具调用参数逐项比对 + 缓存结构比对（纯本地、零外呼）。 | T-013 |
-| `waste.ts` | 浪费归因展示层：报告构建 / 文案渲染 / Top3 widget / 提醒节流。 | T-014 |
+| 模块 | 职责（一句话） |
+|---|---|
+| `attribution.ts` | 请求序列 + 账本金额 → 可解释的浪费 findings（prefix-drift / cold-start / model-switch 等，带证据字段）。 |
+| `batch.ts` | Batch（批处理）候选建议：只对「后台无人等待」的 call site 出 potential 建议（estimate 档）。 |
+| `budget.ts` | 预算阈值判定（80% 提醒 / 100% 超限）、提醒节流与预算报告文案（默认只提醒不阻断）。 |
+| `callsite.ts` | call site 归组键推断（三级优先级）+ 相邻请求归组 + 内存态前缀追踪器（无 IO）。 |
+| `callsite-v2.ts` | call site v2 归组（骨架 hash 为主干，≤40 字符，工具名只取摘要）+ 累积式请求的「追加 vs 改写」判定与前缀漂移降噪。 |
+| `collector.ts` | Pi 事件（`message_end` / `session_compact` / 请求捕获）→ 账本事件的宽松映射。 |
+| `ledger-store.ts` | 账本落盘：JSONL 追加写 + 路径解析（`PI_SPENDSCOPE_DIR` 可覆盖）。 |
+| `ledger.ts` | 账本核心纯函数：事件规范化、`(sessionId, messageId)` 去重、usage / compaction 分桶聚合。 |
+| `money.ts` | 金额自适应精度格式化（≥$0.01 两位 / ≥$0.0001 四位 / 更小六位）+ CSV 用精确格式化。 |
+| `prefix.ts` | 请求体规范化 + 前缀指纹 + 明文隔离 + 公共前缀 / 分叉字节偏移 / 易变内容分类。 |
+| `pricing.ts` | 单价解析（Pi 内置目录 → 用户覆盖 → 兜底表）、tiers 长上下文档位与 deepseek 峰谷时段定价。 |
+| `reconcile.ts` | 对账口径合计（usage + compaction）+ 子代理 / compaction 去重 + 与 Pi footer 比对。 |
+| `report.ts` | md / csv / html 三格式报告导出与凭证脱敏（纯渲染 + 可选写盘）。 |
+| `savings.ts` | 节省额计算与三档分档（determined / estimate / potential），按 provider 分别实现。 |
+| `sessions.ts` | 扫描 Pi 会话目录、解析 JSONL、标注父子关系（只读，对账的输入源）；`collectReconcileInputScoped` 按 cwd 收敛对账范围。 |
+| `scope.ts` | 对账范围层：按会话 header 的 cwd 过滤会话（大小写不敏感 + 路径归一），纯函数。 |
+| `spend.ts` | 今日 / 本会话花费汇总与文案格式化（含状态栏文案，纯函数）。 |
+| `verify.ts` | L1 确定性验证：工具调用参数逐项比对 + 缓存结构比对（纯本地、零外呼）。 |
+| `waste.ts` | 浪费归因展示层：报告构建 / 文案渲染 / Top3 widget / 提醒节流。 |
 
 约定：
 

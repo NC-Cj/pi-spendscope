@@ -118,7 +118,7 @@ export function collectCompactionEntries(
 /**
  * 生成 `/waste` 的输出文案。
  *
- * 【为什么命令层自己渲染】`lib/waste.ts` 归 T-027 所有（本次只读），
+ * 【为什么命令层自己渲染】`lib/waste.ts` 归该模块所有（本次只读），
  * 它的渲染器用固定两位小数的 `formatUsd`：真机实测 $0.0042 的浪费影响会显示成 $0.00（P0-2）。
  * 这里按同样的行结构自己渲染一遍，只把金额换成**自适应精度**
  * （`lib/money.ts` 的 `formatUsdAdaptive`），口径措辞（「目录估算」）保持不变。

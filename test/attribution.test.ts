@@ -1,5 +1,5 @@
 /**
- * T-007 归因 findings 自检：前缀漂移 / 冷启动 / 模型切换 / TTL / 缓存未启用 / potential 档。
+ * 归因 findings 自检：前缀漂移 / 冷启动 / 模型切换 / TTL / 缓存未启用 / potential 档。
  * 运行：node --test test/attribution.test.ts
  *
  * 覆盖验收点：
@@ -107,7 +107,7 @@ function byType(findings: readonly Finding[], type: Finding["type"]): Finding[] 
   return findings.filter((finding) => finding.type === type);
 }
 
-test("T-007 ① 合成序列产出 prefix-drift / cold-start / model-switch 三类 finding", () => {
+test("① 合成序列产出 prefix-drift / cold-start / model-switch 三类 finding", () => {
   const findings = analyzeFindings({ requests: buildMainSequence() });
   const types = new Set(findings.map((finding) => finding.type));
 
@@ -136,7 +136,7 @@ test("T-007 ① 合成序列产出 prefix-drift / cold-start / model-switch 三�
   assert.equal(switched.evidence.toModel, "claude-sonnet-4");
 });
 
-test("T-007 ② 每条 finding 的证据字段齐全（callSite / byteOffset / timestamp / costImpactUsd）", () => {
+test("② 每条 finding 的证据字段齐全（callSite / byteOffset / timestamp / costImpactUsd）", () => {
   const findings = analyzeFindings({ requests: buildMainSequence() });
   assert.ok(findings.length >= 4);
 
@@ -163,7 +163,7 @@ test("T-007 ② 每条 finding 的证据字段齐全（callSite / byteOffset / t
   assert.equal(byType(findings, "model-switch")[0].costImpactUsd, 0.15);
 });
 
-test("T-007 ③ potential 类标 do-not-quote 且不计入确定节省额", () => {
+test("③ potential 类标 do-not-quote 且不计入确定节省额", () => {
   const withPotential = analyzeFindings({ requests: buildMainSequence() });
   const withoutPotential = analyzeFindings({ requests: buildMainSequence().slice(0, 3) });
 
@@ -191,7 +191,7 @@ test("T-007 ③ potential 类标 do-not-quote 且不计入确定节省额", () =
   }
 });
 
-test("T-007 ④ TTL 判定覆盖 5m 与 1h 两档（边界内 / 边界外）", () => {
+test("④ TTL 判定覆盖 5m 与 1h 两档（边界内 / 边界外）", () => {
   const base = {
     callSite: "tool:grep:0011aa22",
     provider: "anthropic",
@@ -263,7 +263,7 @@ test("T-007 ④ TTL 判定覆盖 5m 与 1h 两档（边界内 / 边界外）", (
   assert.equal(expired1h.evidence.ttlMs, 60 * 60_000);
 });
 
-test("T-007 ④b 缓存未启用：provider 支持缓存但请求声明未启用", () => {
+test("④b 缓存未启用：provider 支持缓存但请求声明未启用", () => {
   const request = (
     cacheEnabled: boolean | undefined,
     cacheSupported: boolean | undefined,
@@ -291,7 +291,7 @@ test("T-007 ④b 缓存未启用：provider 支持缓存但请求声明未启用
   assert.equal(byType(unsupported, "cache-disabled").length, 0);
 });
 
-test("T-007 ⑤ 同一输入两次调用结果一致（纯函数确定性）", () => {
+test("⑤ 同一输入两次调用结果一致（纯函数确定性）", () => {
   const requests = buildMainSequence();
   const first = analyzeFindings({ requests });
   const second = analyzeFindings({ requests });
@@ -299,7 +299,7 @@ test("T-007 ⑤ 同一输入两次调用结果一致（纯函数确定性）", (
   assert.deepEqual(summarizeFindings(first), summarizeFindings(second));
 });
 
-test("T-007 附加：多项节省按乘性复合（不相加）", () => {
+test("附加：多项节省按乘性复合（不相加）", () => {
   const driftRequest = (timestamp: string): AttributionRequest => ({
     callSite: "tool:multi:aaaa",
     timestamp,
@@ -326,7 +326,7 @@ test("T-007 附加：多项节省按乘性复合（不相加）", () => {
   assert.ok(summary.confirmedSavingsUsd < 0.2, "乘性复合结果必须小于简单相加");
 });
 
-test("T-007 附加：TTL 表可注入，未知 provider 不臆造 TTL", () => {
+test("附加：TTL 表可注入，未知 provider 不臆造 TTL", () => {
   const requests: AttributionRequest[] = [
     {
       callSite: "tool:x:1",
@@ -363,7 +363,7 @@ test("T-007 附加：TTL 表可注入，未知 provider 不臆造 TTL", () => {
   assert.equal(DEFAULT_CACHE_TTL_TABLE.openai?.["12h"], 43_200_000);
 });
 
-test("T-007 附加：载荷序列化稳定（夹具自检）", () => {
+test("附加：载荷序列化稳定（夹具自检）", () => {
   assert.equal(stableStringify(PAYLOAD_1), stableStringify({ ...PAYLOAD_1 }));
   assert.notEqual(stableStringify(PAYLOAD_1), stableStringify(PAYLOAD_2));
 });

@@ -1,5 +1,5 @@
 /**
- * T-021 `/export` 命令自检：md / csv / html 三份文件导出 + 脱敏 + 路径回显。
+ * `/export` 命令自检：md / csv / html 三份文件导出 + 脱敏 + 路径回显。
  * 运行：node --test test/export.test.ts
  *
  * 覆盖验收点：
@@ -143,7 +143,7 @@ test("① /export 写出 md / csv / html 三份文件并回显路径", () => {
   });
 });
 
-test("T-026 小额金额不再显示 $0.00（md / csv / html 与回显摘要都用自适应精度）", () => {
+test("小额金额不再显示 $0.00（md / csv / html 与回显摘要都用自适应精度）", () => {
   withTempDir((dir) => {
     const events = [
       captureEvent("tool:read:ab12", "2026-12-11T01:00:00.000Z", "cap-1"),

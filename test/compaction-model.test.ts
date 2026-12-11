@@ -1,5 +1,5 @@
 /**
- * T-029：compaction 事件的模型归因与报告层展示。
+ * compaction 事件的模型归因与报告层展示。
  *
  * 覆盖三层：
  * 1. `lib/report.ts` 的 `formatModelLabel` —— 模型未知时统一显示「模型未知」；
@@ -49,7 +49,7 @@ function compactionEvents(): readonly SpendEvent[] {
   return [unknown, known];
 }
 
-test("T-029 报告层 ① formatModelLabel：模型未知 → 「模型未知」", () => {
+test("报告层 ① formatModelLabel：模型未知 → 「模型未知」", () => {
   assert.equal(formatModelLabel({ provider: "unknown", model: "unknown" }), MODEL_UNKNOWN_LABEL);
   assert.equal(
     formatModelLabel({ provider: "unknown", model: "unknown", modelUnknown: true }),
@@ -58,7 +58,7 @@ test("T-029 报告层 ① formatModelLabel：模型未知 → 「模型未知」
   assert.equal(formatModelLabel({}), MODEL_UNKNOWN_LABEL);
 });
 
-test("T-029 报告层 ② formatModelLabel：模型已知 → 显示模型名（缺模型时退回 provider）", () => {
+test("报告层 ② formatModelLabel：模型已知 → 显示模型名（缺模型时退回 provider）", () => {
   assert.equal(
     formatModelLabel({ provider: "minimax-cn", model: "MiniMax-M3.1-Flash" }),
     "MiniMax-M3.1-Flash",
@@ -66,7 +66,7 @@ test("T-029 报告层 ② formatModelLabel：模型已知 → 显示模型名（
   assert.equal(formatModelLabel({ provider: "minimax-cn", model: "unknown" }), "minimax-cn");
 });
 
-test("T-029 报告层 ③ 三格式都展示压缩条目；未知模型显示「模型未知」", () => {
+test("报告层 ③ 三格式都展示压缩条目；未知模型显示「模型未知」", () => {
   const events = compactionEvents();
   const report = buildReportData({
     compactionEntries: events.map((event) => ({
@@ -95,7 +95,7 @@ test("T-029 报告层 ③ 三格式都展示压缩条目；未知模型显示「
   assert.ok(html.includes("MiniMax-M3.1-Flash"), html);
 });
 
-test("T-029 报告层 ④ 压缩金额仍单列，不混入普通调用总额", () => {
+test("报告层 ④ 压缩金额仍单列，不混入普通调用总额", () => {
   // 直接构造报告数据（压缩总额由 spend 汇总给出，不从压缩条目反推）。
   const report: SpendReportData = {
     totalUsd: 1,
@@ -118,7 +118,7 @@ test("T-029 报告层 ④ 压缩金额仍单列，不混入普通调用总额", 
   assert.ok(md.includes("| 压缩（单列） |"), md);
 });
 
-test("T-029 命令层 ① /export：压缩条目进入导出文件，未知模型标注「模型未知」", () => {
+test("命令层 ① /export：压缩条目进入导出文件，未知模型标注「模型未知」", () => {
   const workdir = mkdtempSync(join(tmpdir(), "pi-spendscope-compaction-export-"));
   try {
     const file = resolveLedgerFile({ cwd: workdir });
@@ -136,7 +136,7 @@ test("T-029 命令层 ① /export：压缩条目进入导出文件，未知模�
   }
 });
 
-test("T-029 命令层 ② /waste：压缩成本单列一行，未知模型标注「模型未知」", () => {
+test("命令层 ② /waste：压缩成本单列一行，未知模型标注「模型未知」", () => {
   const workdir = mkdtempSync(join(tmpdir(), "pi-spendscope-compaction-waste-"));
   try {
     const file = resolveLedgerFile({ cwd: workdir });

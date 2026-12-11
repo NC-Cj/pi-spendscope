@@ -14,7 +14,7 @@
 - **不读** `~/.pi/agent/auth.json`，**不写** Pi 会话文件（`~/.pi/agent/sessions/**` 只读不写）。
 - **不联网、不外传**：全部代码没有任何 HTTP 客户端，价格目录来自本机文件。
 - 只写插件自己的东西：账本 `<项目工作目录>/.pi/spendscope/ledger.jsonl`（可用 `PI_SPENDSCOPE_DIR` 改位置），
-  以及你显式调用导出接口时指定的报告文件（导出接口见 `lib/report.ts`，当前未接线到斜杠命令）。
+  以及你显式调用 `/export` 时指定的报告文件。
 
 ### ② 目录估算口径
 
@@ -27,7 +27,8 @@
 
 - 默认**不自动切模型**、**不自动改缓存参数**、**不拦截 / 不修改**发给模型的请求体。
 - 捕获钩子只**观察**：读到的请求体仅用于本地指纹与归因，绝不回写请求 payload。
-- 预算默认「**只提醒不阻断**」：`/budget` 目前**不暴露** `enforce` 开关，超限时只提醒、不挂起请求。
+- 预算默认「**只提醒不阻断**」：`/budget enforce` 默认关闭，需二次确认才开启；开启后也只提示与记录，
+  **不会真正中断 Pi 的请求流**（插件不接管请求发送）。
 
 ---
 
@@ -261,7 +262,7 @@ pi-spendscope · L1 确定性比对（目录估算）
 - `capture` 事件额外带 `requestHash` / `captureMode` / `prefixSnippet`（≤ 200 字节）/ `containsPlaintext` /
   `callSite` / `prefixBytes` / `divergenceOffset` / `divergenceReason`；`hash` 模式**不写任何明文**。
 - 去重键 = `(sessionId, messageId)`：重复写入**不累加**，聚合阶段再次去重，双算不会发生。
-- 报告导出（md / csv / html）由 `lib/report.ts` 提供（当前没有斜杠命令调用它）：疑似凭证
+- 报告导出（md / csv / html）由 `lib/report.ts` 渲染，由 `/export` 命令写出：疑似凭证
   （`sk-`、`xox*-`、`ghp_`、`AKIA…`、`AIza…`、`Bearer …`、私钥块、长 base64）一律替换为 `***`，
   HTML 会转义 `<` `>` 与 `&`。
 
@@ -298,8 +299,11 @@ pi-spendscope/              插件包根目录
 │   ├── waste.ts            /waste
 │   ├── budget.ts           /budget
 │   ├── capture.ts          /capture
-│   └── reconcile.ts        /reconcile
+│   ├── reconcile.ts        /reconcile
+│   ├── export.ts           /export
+│   └── verify.ts           /verify
 ├── test/                   node:test 用例，入口 test/index.js
+├── scripts/                rpc-harness.mjs：真机 RPC 验收脚手架
 ├── docs/                   调研与设计方案文档
 ├── LICENSE                 MIT 许可证
 ├── lib/README.md           lib 模块职责清单

@@ -15,7 +15,7 @@
  * 本文件只做 IO 与 Pi 交互（读写环境变量持久化 + notify 输出）；
  * 模式解析 / 文案 / 分叉上下文渲染都在纯函数里，便于直接单测。
  *
- * 【前后 payload 的输入契约（T-020）】
+ * 【前后 payload 的输入契约】
  * 命令层**不自己抓**请求体：谁想展示分叉上下文，必须由调用方（接线层 `index.ts`）
  * 把「前一次 / 当前一次」的 payload 送进来。两条等价入口：
  * - 静态注入：`CaptureCommandContext.prevPayload` / `.currPayload`；
