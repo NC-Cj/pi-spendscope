@@ -20,7 +20,8 @@
  * 【enforce 显式开关】本模块提供 enforce 的**参数解析 / 环境变量读取 / 回执文案**；
  * 开关本身的二次确认状态机在 commands/budget.ts（进程内状态）。
  */
-import { COST_BASIS_LABEL, formatUsd, localDayKey } from "./spend.ts";
+import { COST_BASIS_LABEL, localDayKey } from "./spend.ts";
+import { formatUsdAdaptive } from "./money.ts";
 
 /** 金额口径标注（复用 lib/spend.ts，保证全项目同一口径文案）。 */
 export { COST_BASIS_LABEL };
@@ -213,17 +214,17 @@ export function evaluateBudget(
   const requiresConfirmation = blocking;
 
   const label = periodLabel(period);
-  const limitText = hasLimit ? formatUsd(limitUsd) : "未设置";
+  const limitText = hasLimit ? formatUsdAdaptive(limitUsd) : "未设置";
   const behaviour = blocking
     ? "已启用 enforce：超限将挂起请求（需二次确认）。"
     : "只提醒，不阻断请求。";
 
   const message =
     level === "ok"
-      ? `预算${levelLabel(level)}：${label}已用 ${formatUsd(spentUsd)} / ${limitText}` +
+      ? `预算${levelLabel(level)}：${label}已用 ${formatUsdAdaptive(spentUsd)} / ${limitText}` +
         `${hasLimit ? `（${formatPercent(ratio)}）` : ""}（${COST_BASIS_LABEL}）。${behaviour}`
-      : `预算${levelLabel(level)}：${label}已用 ${formatUsd(spentUsd)} / ${formatUsd(limitUsd)}` +
-        `（${formatPercent(ratio)}，剩余 ${formatUsd(remainingUsd)}，${COST_BASIS_LABEL}）。${behaviour}`;
+      : `预算${levelLabel(level)}：${label}已用 ${formatUsdAdaptive(spentUsd)} / ${formatUsdAdaptive(limitUsd)}` +
+        `（${formatPercent(ratio)}，剩余 ${formatUsdAdaptive(remainingUsd)}，${COST_BASIS_LABEL}）。${behaviour}`;
 
   return {
     level,
@@ -301,7 +302,7 @@ export interface BudgetReportOptions {
 /**
  * `/budget` 的输出文案：额度 / 已用 / 剩余 / 状态（+ 可选外推）。
  *
- * 金额一律两位小数（复用 `formatUsd`），并标注「目录估算」口径。
+ * 金额用自适应精度（`lib/money.ts`；小额不再被舍成 $0.00），并标注「目录估算」口径。
  */
 export function formatBudgetReport(
   evaluation: BudgetEvaluation,
@@ -311,15 +312,15 @@ export function formatBudgetReport(
   const lines: string[] = [`pi-spendscope · 预算（${COST_BASIS_LABEL}）`];
 
   lines.push(`周期：${periodLabel(period)}${evaluation.budgetKey ? `（${evaluation.budgetKey}）` : ""}`);
-  lines.push(`额度：${evaluation.limitUsd > 0 ? formatUsd(evaluation.limitUsd) : "未设置"}`);
+  lines.push(`额度：${evaluation.limitUsd > 0 ? formatUsdAdaptive(evaluation.limitUsd) : "未设置"}`);
   lines.push(
-    `已用：${formatUsd(evaluation.spentUsd)}` +
+    `已用：${formatUsdAdaptive(evaluation.spentUsd)}` +
       `${evaluation.limitUsd > 0 ? `（${formatPercent(evaluation.ratio)}）` : ""}`,
   );
-  lines.push(`剩余：${formatUsd(evaluation.remainingUsd)}`);
+  lines.push(`剩余：${formatUsdAdaptive(evaluation.remainingUsd)}`);
 
   if (evaluation.overspentUsd > 0) {
-    lines.push(`超额：${formatUsd(evaluation.overspentUsd)}`);
+    lines.push(`超额：${formatUsdAdaptive(evaluation.overspentUsd)}`);
   }
 
   const enforce = options.enforce === true;
@@ -345,7 +346,7 @@ export function formatBudgetReport(
       typeof options.observedDays === "number" && Number.isFinite(options.observedDays)
         ? `（${options.observedDays} 天观测）`
         : "";
-    lines.push(`日均：${formatUsd(options.dailyAverageUsd)}${observed}`);
+    lines.push(`日均：${formatUsdAdaptive(options.dailyAverageUsd)}${observed}`);
   }
 
   if (typeof options.projectedUsd === "number" && Number.isFinite(options.projectedUsd)) {
@@ -353,7 +354,7 @@ export function formatBudgetReport(
       typeof options.observedDays === "number" && Number.isFinite(options.observedDays)
         ? `（基于 ${options.observedDays} 天观测）`
         : "";
-    lines.push(`外推：${formatUsd(options.projectedUsd)}${days}`);
+    lines.push(`外推：${formatUsdAdaptive(options.projectedUsd)}${days}`);
   }
 
   if (typeof options.projectionBasisText === "string" && options.projectionBasisText.length > 0) {
@@ -533,8 +534,8 @@ export function buildEnforceNotice(
 
   const label = budgetKeyLabel(evaluation.budgetKey);
   const text =
-    `enforce：本次请求被拦截（${label}已用 ${formatUsd(evaluation.spentUsd)} / ` +
-    `${formatUsd(evaluation.limitUsd)}，超额 ${formatUsd(evaluation.overspentUsd)}，` +
+    `enforce：本次请求被拦截（${label}已用 ${formatUsdAdaptive(evaluation.spentUsd)} / ` +
+    `${formatUsdAdaptive(evaluation.limitUsd)}，超额 ${formatUsdAdaptive(evaluation.overspentUsd)}，` +
     `${COST_BASIS_LABEL}）。已记录超限并提示：pi-spendscope 不接管 Pi 的请求发送，` +
     `真正的请求中断需由 Pi 侧执行。`;
 

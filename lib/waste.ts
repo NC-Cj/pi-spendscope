@@ -22,7 +22,8 @@ import {
   type FindingType,
 } from "./attribution.ts";
 import type { SpendEvent } from "./ledger.ts";
-import { COST_BASIS_LABEL, formatUsd } from "./spend.ts";
+import { COST_BASIS_LABEL } from "./spend.ts";
+import { formatUsdAdaptive } from "./money.ts";
 
 /** 金额口径标注（「目录估算」）；与 lib/spend.ts 同源。 */
 export { COST_BASIS_LABEL };
@@ -95,8 +96,22 @@ export interface WasteReport {
 function evidenceDetail(finding: Finding): string {
   const evidence = finding.evidence;
   switch (evidence.kind) {
-    case "prefix-drift":
+    case "prefix-drift": {
+      // T-027：证据按漂移子类型区分「稳定前缀真缩短」「请求被改写」与旧口径，
+      // 避免把真机上的累积式追加（不是漂移）说成漂移。
+      if (evidence.driftKind === "shortened") {
+        const previous = evidence.previousStablePrefixBytes
+          ?? evidence.stablePrefixBytes + (evidence.stablePrefixDropBytes ?? 0);
+        const ratioText = evidence.stablePrefixDropRatio === undefined
+          ? ""
+          : `，下降比例 ${(evidence.stablePrefixDropRatio * 100).toFixed(1)}%`;
+        return `稳定前缀从 ${previous} 字节缩短到 ${evidence.stablePrefixBytes} 字节（下降 ${evidence.stablePrefixDropBytes ?? 0} 字节${ratioText}）`;
+      }
+      if (evidence.driftKind === "rewrite") {
+        return `请求被改写（不是追加）：公共前缀 ${evidence.prefixBytes} 字节落在上一请求末尾之前`;
+      }
       return `公共前缀 ${evidence.prefixBytes} 字节 < 稳定前缀 ${evidence.stablePrefixBytes} 字节，分叉点命中易变内容（${evidence.volatileReason}）`;
+    }
     case "cold-start":
       return `该 call site 在窗口内首次出现（窗口内历史请求数 ${evidence.priorRequestCount}）`;
     case "model-switch":
@@ -192,7 +207,7 @@ export function renderWasteReport(report: WasteReport): string {
   const lines: string[] = [`pi-spendscope · 浪费归因（${COST_BASIS_LABEL}）`];
 
   lines.push(
-    `受影响金额合计：${formatUsd(report.totalUsd)} · 确定节省额：${formatUsd(report.confirmedUsd)} · potential（不可引用）：${formatUsd(report.potentialUsd)}`,
+    `受影响金额合计：${formatUsdAdaptive(report.totalUsd)} · 确定节省额：${formatUsdAdaptive(report.confirmedUsd)} · potential（不可引用）：${formatUsdAdaptive(report.potentialUsd)}`,
   );
 
   if (!report.hasData || report.items.length === 0) {
@@ -208,7 +223,7 @@ export function renderWasteReport(report: WasteReport): string {
       `   字节偏移: ${byteOffsetText(item)} · 时间: ${item.evidence.timestamp}`,
     );
     lines.push(
-      `   金额影响: ${formatUsd(item.costImpactUsd)} · 置信: ${item.evidence.confidence} · provider/model: ${item.evidence.provider}/${item.evidence.model}`,
+      `   金额影响: ${formatUsdAdaptive(item.costImpactUsd)} · 置信: ${item.evidence.confidence} · provider/model: ${item.evidence.provider}/${item.evidence.model}`,
     );
     lines.push(`   证据: ${item.evidence.detail}`);
     if (item.doNotQuote) {
@@ -238,11 +253,11 @@ export function renderWasteWidget(report: WasteReport): string[] {
     const offset =
       item.evidence.byteOffset === undefined ? "" : ` · 偏移 ${item.evidence.byteOffset}B`;
     lines.push(
-      `${index + 1}. ${label} · ${item.callSite}${offset} · ${formatUsd(item.costImpactUsd)}`,
+      `${index + 1}. ${label} · ${item.callSite}${offset} · ${formatUsdAdaptive(item.costImpactUsd)}`,
     );
   });
   lines.push(
-    `受影响合计 ${formatUsd(report.totalUsd)} · 确定节省额 ${formatUsd(report.confirmedUsd)}`,
+    `受影响合计 ${formatUsdAdaptive(report.totalUsd)} · 确定节省额 ${formatUsdAdaptive(report.confirmedUsd)}`,
   );
   return lines;
 }
@@ -296,7 +311,7 @@ export function renderWasteAlert(item: WasteItem): string {
   if (item.doNotQuote) {
     return `pi-spendscope: 浪费提醒 · ${label} @ ${item.callSite}${offset}（金额不可引用 · ${COST_BASIS_LABEL}）`;
   }
-  return `pi-spendscope: 浪费提醒 · ${label} @ ${item.callSite}${offset} · 金额影响 ${formatUsd(item.costImpactUsd)}（${COST_BASIS_LABEL}）`;
+  return `pi-spendscope: 浪费提醒 · ${label} @ ${item.callSite}${offset} · 金额影响 ${formatUsdAdaptive(item.costImpactUsd)}（${COST_BASIS_LABEL}）`;
 }
 
 /**

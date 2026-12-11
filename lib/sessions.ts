@@ -34,6 +34,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { RECONCILE_TOLERANCE_USD, type ReconcileEntry, type ReconcileSession } from "./reconcile.ts";
+import { filterSessionsByCwd, type CwdScopeOptions } from "./scope.ts";
 
 /** 会话目录环境变量名（测试 / 多项目场景注入用）。 */
 export const SESSIONS_DIR_ENV = "PI_SPENDSCOPE_SESSIONS_DIR";
@@ -146,6 +147,18 @@ export interface CollectReconcileOptions {
   env?: Record<string, string | undefined>;
   /** 直接注入 footer 值（优先于环境变量）。 */
   footerTotal?: number;
+}
+
+/**
+ * `collectReconcileInputScoped` 的可选参数。
+ *
+ * 【为什么需要它：真机 P0 缺陷】`collectReconcileInput` 扫描会话目录下的**全部**会话
+ * 且不按 cwd 过滤：独立目录实测把全机 61 个会话的钱算成「插件总额 $10.61」
+ * （本目录真实花费只有 $0.0042）。会话目录 ≠ 项目目录，对账必须收敛到当前 cwd。
+ */
+export interface CollectReconcileScopedOptions extends CollectReconcileOptions, CwdScopeOptions {
+  /** 目标工作目录：只统计该 cwd 下的会话（缺省 = 不过滤，保持既有行为）。 */
+  cwd?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -587,6 +600,43 @@ export function collectReconcileInput(
   const index = buildSessionIndex(sessions);
   const { footerTotal, footerSource } = resolveFooterTotal(options);
   return { dir, files, sessions: index.reconcileSessions, index, footerTotal, footerSource };
+}
+
+/**
+ * 采集「限定 cwd 范围」的对账输入：`collectReconcileInput` + 按 cwd 过滤。
+ *
+ * 【与 `collectReconcileInput` 的关系】后者保持原样（向后兼容、默认不过滤）；
+ * 本函数是新增的便捷封装，只在结果上叠加一层 cwd 过滤，不改 `collectReconcileInput` 本身。
+ *
+ * 过滤依据：会话文件首行 `type:"session"` 的 `cwd` 字段（`ParsedSession.cwd`）。
+ * - cwd 比较大小写不敏感、路径分隔符归一化、忽略末尾斜杠（见 lib/scope.ts）；
+ * - 没有 cwd 信息的会话默认**保留**（老版本会话文件，不静默丢数据），
+ *   `strictCwd: true` 时排除；
+ * - 过滤后重新构建会话索引（父子关系与子代理去重在过滤后的集合上重新判定）。
+ */
+export function collectReconcileInputScoped(
+  dir: string,
+  options: CollectReconcileScopedOptions = {},
+): ReconcileInput {
+  const collected = collectReconcileInput(dir, { env: options.env, footerTotal: options.footerTotal });
+  const kept = filterSessionsByCwd(collected.index.sessions, options.cwd, { strictCwd: options.strictCwd });
+  if (kept.length === collected.index.sessions.length) return collected;
+  const index = buildSessionIndex(kept);
+  // 被剔除会话对应的文件不再列入 `files`；无法解析成会话的文件（无 sessionId）原样保留。
+  const droppedFiles = new Set(
+    collected.index.sessions
+      .filter((session) => !kept.includes(session))
+      .map((session) => session.file)
+      .filter((file): file is string => Boolean(file)),
+  );
+  return {
+    dir: collected.dir,
+    files: collected.files.filter((file) => !droppedFiles.has(file)),
+    sessions: index.reconcileSessions,
+    index,
+    footerTotal: collected.footerTotal,
+    footerSource: collected.footerSource,
+  };
 }
 
 /** 会话目录：环境变量 `PI_SPENDSCOPE_SESSIONS_DIR` → 缺省 `~/.pi/agent/sessions`。 */

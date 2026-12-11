@@ -72,6 +72,20 @@ function usageEvent(ts: string, messageId: string): SpendEvent {
   });
 }
 
+/** usage 事件（真机 P0 场景：单次会话总花费只有 $0.0042）。 */
+function tinyUsageEvent(ts: string, messageId: string): SpendEvent {
+  return createSpendEvent({
+    kind: "usage",
+    sessionId: "sess-1",
+    messageId,
+    ts,
+    provider: "anthropic",
+    model: "claude-opus-5",
+    usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0 },
+    cost: { total: 0.0042, input: 0.0042, output: 0, cacheRead: 0, cacheWrite: 0 },
+  });
+}
+
 /** 采集 + usage 配对的一组事件（能产出一条 cold-start finding）。 */
 function pairedEvents(callSite: string): SpendEvent[] {
   return [
@@ -126,6 +140,30 @@ test("① /export 写出 md / csv / html 三份文件并回显路径", () => {
       events: pairedEvents("tool:read:ab12"),
     });
     assert.ok(shellText.includes("Markdown："), shellText);
+  });
+});
+
+test("T-026 小额金额不再显示 $0.00（md / csv / html 与回显摘要都用自适应精度）", () => {
+  withTempDir((dir) => {
+    const events = [
+      captureEvent("tool:read:ab12", "2026-12-11T01:00:00.000Z", "cap-1"),
+      tinyUsageEvent("2026-12-11T01:00:01.000Z", "msg-1"),
+    ];
+
+    const result = runExport({ cwd: dir, env: {}, events });
+
+    assert.equal(result.ok, true);
+    const md = readFileSync(result.mdPath!, "utf8");
+    const csv = readFileSync(result.csvPath!, "utf8");
+    const html = readFileSync(result.htmlPath!, "utf8");
+
+    assert.ok(md.includes("$0.0042"), `md 未保留自适应精度金额：${md}`);
+    assert.ok(html.includes("$0.0042"), `html 未保留自适应精度金额：${html}`);
+    // CSV 金额列保留小额（至少 4 位小数），不被舍成 0.00
+    assert.ok(csv.includes("0.0042"), `csv 金额列丢失小额：${csv}`);
+    assert.ok(!csv.includes(",0.00,"), `csv 金额列把小额舍成 0.00：${csv}`);
+    // 回显摘要同样用自适应精度
+    assert.ok(result.text.includes("$0.0042"), `回显未保留自适应精度金额：${result.text}`);
   });
 });
 

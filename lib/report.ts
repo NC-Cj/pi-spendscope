@@ -23,7 +23,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Finding, FindingEvidence } from "./attribution.ts";
-import { COST_BASIS_LABEL, formatUsd, type SpendReport } from "./spend.ts";
+import { formatUsdAdaptive, formatUsdPrecise } from "./money.ts";
+import { COST_BASIS_LABEL, type SpendReport } from "./spend.ts";
 import { findingTier, type SavingsTier } from "./savings.ts";
 
 /** 脱敏后的占位符（所有疑似凭证一律替换成它）。 */
@@ -272,10 +273,22 @@ export function buildReportData(input: BuildReportDataInput): SpendReportData {
   return data;
 }
 
-/** 金额 → 纯数字文本（两位小数，CSV 用；不带货币符号）。 */
+/**
+ * CSV 金额列的最小小数位数。
+ *
+ * 【为什么】CSV 是给机器读 + 人复核用的，**不允许把信息舍掉**：
+ * 真机实测 $0.0042 的账本在两位小数下会被写成 `0.00`，金额列就失去了意义。
+ * 因此 CSV 金额列至少保留 4 位小数（更小的金额按自适应规则用 6 位）。
+ */
+export const CSV_MIN_DECIMALS = 4;
+
+/**
+ * 金额 → 纯数字文本（CSV 用；不带货币符号，至少 {@link CSV_MIN_DECIMALS} 位小数）。
+ *
+ * 不带货币符号：CSV 金额列要能被 `split(",")` 之后直接 `Number()` 解析。
+ */
 export function formatAmountPlain(amount: number): string {
-  const value = typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
-  return value.toFixed(2);
+  return formatUsdPrecise(amount, CSV_MIN_DECIMALS);
 }
 
 /** Markdown 表格单元格转义（`|` 与换行会破坏表格结构）。 */
@@ -369,7 +382,7 @@ export function renderMarkdown(report: SpendReportData): string {
     lines.push("| 项目 | 金额 | 次数 |");
     lines.push("| --- | --- | --- |");
     for (const row of rows) {
-      const amount = row.amountUsd === undefined ? "—" : formatUsd(row.amountUsd);
+      const amount = row.amountUsd === undefined ? "—" : formatUsdAdaptive(row.amountUsd);
       const count = row.count === undefined ? "—" : String(row.count);
       lines.push(`| ${escapeMarkdownCell(row.label)} | ${amount} | ${count} |`);
     }
@@ -381,12 +394,12 @@ export function renderMarkdown(report: SpendReportData): string {
     lines.push("");
     if (safe.confirmedSavingsUsd !== undefined) {
       lines.push(
-        `- 确定节省额：${formatUsd(safe.confirmedSavingsUsd)}（${COST_BASIS_LABEL}）`,
+        `- 确定节省额：${formatUsdAdaptive(safe.confirmedSavingsUsd)}（${COST_BASIS_LABEL}）`,
       );
     }
     if (safe.potentialSavingsUsd !== undefined) {
       lines.push(
-        `- 潜在节省额：${formatUsd(safe.potentialSavingsUsd)}（${COST_BASIS_LABEL}；potential，不可直接引用）`,
+        `- 潜在节省额：${formatUsdAdaptive(safe.potentialSavingsUsd)}（${COST_BASIS_LABEL}；potential，不可直接引用）`,
       );
     }
     lines.push("");
@@ -401,8 +414,8 @@ export function renderMarkdown(report: SpendReportData): string {
     lines.push("| # | 类型 | call site | 时间 | 金额影响 | 节省额 | 档位 | 置信 | 证据 |");
     lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     findings.forEach((finding, index) => {
-      const amount = formatUsd(finding.costImpactUsd);
-      const saving = finding.savingsUsd === undefined ? "—" : formatUsd(finding.savingsUsd);
+      const amount = formatUsdAdaptive(finding.costImpactUsd);
+      const saving = finding.savingsUsd === undefined ? "—" : formatUsdAdaptive(finding.savingsUsd);
       const tier = finding.tier ?? "—";
       const confidence = finding.confidence ?? "—";
       lines.push(
@@ -558,7 +571,7 @@ export function renderHtml(report: SpendReportData): string {
     lines.push('<tr><td colspan="3">（本次导出没有花费汇总数据）</td></tr>');
   } else {
     for (const row of rows) {
-      const amount = row.amountUsd === undefined ? "—" : formatUsd(row.amountUsd);
+      const amount = row.amountUsd === undefined ? "—" : formatUsdAdaptive(row.amountUsd);
       const count = row.count === undefined ? "—" : String(row.count);
       lines.push(
         `<tr><td>${escapeHtml(row.label)}</td><td>${escapeHtml(amount)}</td><td>${escapeHtml(count)}</td></tr>`,
@@ -575,14 +588,14 @@ export function renderHtml(report: SpendReportData): string {
     lines.push("<tbody>");
     if (safe.confirmedSavingsUsd !== undefined) {
       lines.push(
-        `<tr><td>确定节省额</td><td>${escapeHtml(formatUsd(safe.confirmedSavingsUsd))}</td><td>${escapeHtml(
+        `<tr><td>确定节省额</td><td>${escapeHtml(formatUsdAdaptive(safe.confirmedSavingsUsd))}</td><td>${escapeHtml(
           `${COST_BASIS_LABEL}口径`,
         )}</td></tr>`,
       );
     }
     if (safe.potentialSavingsUsd !== undefined) {
       lines.push(
-        `<tr><td>潜在节省额</td><td>${escapeHtml(formatUsd(safe.potentialSavingsUsd))}</td><td>${escapeHtml(
+        `<tr><td>潜在节省额</td><td>${escapeHtml(formatUsdAdaptive(safe.potentialSavingsUsd))}</td><td>${escapeHtml(
           `${COST_BASIS_LABEL}口径；potential，不可直接引用`,
         )}</td></tr>`,
       );
@@ -602,14 +615,14 @@ export function renderHtml(report: SpendReportData): string {
     lines.push('<tr><td colspan="9">（没有浪费点记录）</td></tr>');
   } else {
     findings.forEach((finding, index) => {
-      const saving = finding.savingsUsd === undefined ? "—" : formatUsd(finding.savingsUsd);
+      const saving = finding.savingsUsd === undefined ? "—" : formatUsdAdaptive(finding.savingsUsd);
       lines.push(
         [
           `<tr><td>${index + 1}</td>`,
           `<td>${escapeHtml(finding.type)}</td>`,
           `<td>${escapeHtml(finding.callSite)}</td>`,
           `<td>${escapeHtml(finding.timestamp ?? "—")}</td>`,
-          `<td>${escapeHtml(formatUsd(finding.costImpactUsd))}</td>`,
+          `<td>${escapeHtml(formatUsdAdaptive(finding.costImpactUsd))}</td>`,
           `<td>${escapeHtml(saving)}</td>`,
           `<td>${escapeHtml(finding.tier ?? "—")}</td>`,
           `<td>${escapeHtml(finding.confidence ?? "—")}</td>`,

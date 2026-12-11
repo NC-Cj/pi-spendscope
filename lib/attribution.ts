@@ -115,12 +115,34 @@ export interface AttributionRequest {
   /**
    * 「本可缓存的稳定前缀」长度（字节）。
    *
-   * 漂移判定：`公共前缀字节数 < 稳定前缀长度` 且分叉点被判为易变内容 → prefix-drift。
+   * 漂移判定（见 {@link detectPrefixDrift}）：稳定前缀**相对上一请求明显缩短**、
+   * 或请求被**改写**（而非追加）→ prefix-drift。
    * 缺省时用 `requestBytes`（整个请求体都当作可缓存前缀）。
    */
   stablePrefixBytes?: number;
   /** 请求体字节数。 */
   requestBytes?: number;
+  /**
+   * 上一请求体字节数（与 `prefixBytes` 同一口径）。
+   *
+   * 用于判定「公共前缀是否覆盖了上一请求的全部字节」：
+   * 覆盖了 → 本次请求只是**追加**，不是漂移。
+   */
+  previousRequestBytes?: number;
+  /**
+   * 上一请求的稳定前缀长度（字节）。
+   *
+   * 用于判定「稳定前缀是否**相对下降**」（真机上唯一值得报的漂移形态）。
+   */
+  previousStablePrefixBytes?: number;
+  /**
+   * 本次请求是否为「上一请求 + 追加内容」（累积式请求）。
+   *
+   * - `true`：调用方已确认是追加（真机 Pi 每轮都这样）→ **不判 prefix-drift**；
+   * - `false`：调用方已确认是**改写**（请求被重写而非追加）→ 判 prefix-drift；
+   * - `undefined`：调用方没有这个信息 → 回退到旧判定（分叉点命中易变内容）。
+   */
+  appendOnly?: boolean;
   /** 缓存是否启用（**由调用方传入**，插件不自行探测）。 */
   cacheEnabled?: boolean;
   /** provider 是否支持缓存（由调用方传入）。 */
@@ -140,6 +162,16 @@ export interface AttributionRequest {
   potential?: { strategy: "batch" | "merge"; assumption: string };
 }
 
+/**
+ * prefix-drift 的子类型（决定证据怎么讲、怎么渲染）。
+ *
+ * - `shortened`：稳定前缀相对上一请求**明显缩短**（真实缓存失效，最该报）；
+ * - `rewrite`：请求被**改写**而非追加（分叉点不在末尾）；
+ * - `volatile`：旧口径（分叉点命中易变内容且公共前缀短于稳定前缀），
+ *   保留它是为了兼容没有「追加 vs 改写」信息的调用方（含账本路径）。
+ */
+export type PrefixDriftKind = "shortened" | "rewrite" | "volatile";
+
 /** 前缀漂移证据。 */
 export interface PrefixDriftEvidence {
   kind: "prefix-drift";
@@ -155,6 +187,16 @@ export interface PrefixDriftEvidence {
   model: string;
   /** 本次请求的总金额（目录估算口径）。 */
   requestCostUsd: number;
+  /** 漂移子类型（缺省按旧口径 `volatile` 解读）。 */
+  driftKind?: PrefixDriftKind;
+  /** 稳定前缀下降的字节数（`driftKind = "shortened"` 时有值）。 */
+  stablePrefixDropBytes?: number;
+  /** 稳定前缀下降的比例（0..1，`driftKind = "shortened"` 时有值）。 */
+  stablePrefixDropRatio?: number;
+  /** 上一请求的稳定前缀长度（字节，`driftKind = "shortened"` 时用于对比）。 */
+  previousStablePrefixBytes?: number;
+  /** 分叉点是否落在上一请求末尾（true = 纯追加；调用方给了尺寸信息时才有值）。 */
+  divergenceAtEnd?: boolean;
 }
 
 /** 冷启动证据。 */
@@ -392,8 +434,91 @@ function makeFinding(input: {
 }
 
 /**
- * prefix-drift：同 call site 相邻两请求的公共前缀字节数 < 稳定前缀长度，
- * 且分叉点被判为易变内容（docs/04 §3.2）。
+ * 稳定前缀「明显缩短」的判定阈值（字节）。
+ *
+ * 为什么要有阈值：真实请求体是累积式的（后一次 = 前一次 + 新增内容），
+ * 分叉点必然落在末尾 → 旧判定「公共前缀 < 稳定前缀」恒成立，
+ * 实测每次都报漂移，证据形如「公共前缀 50558 字节 < 稳定前缀 50559 字节」，
+ * 只差 1 字节，纯噪声。所以只有「稳定前缀**相对上一请求明显缩短**」才算真漂移。
+ */
+export const MIN_STABLE_PREFIX_DROP_BYTES = 256;
+
+/**
+ * 稳定前缀「明显缩短」的比例阈值（0..1）。
+ *
+ * 与 {@link MIN_STABLE_PREFIX_DROP_BYTES} 是「或」的关系：
+ * 字节数够大、或比例够大，任一满足即判为真漂移。
+ */
+export const MIN_STABLE_PREFIX_DROP_RATIO = 0.2;
+
+/** 比例取整（保留 4 位小数，避免浮点噪声进证据）。 */
+function roundRatio(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value * 10_000) / 10_000;
+}
+
+/** 构造一条 prefix-drift finding（各子类型共用）。 */
+function makePrefixDriftFinding(
+  curr: AttributionRequest,
+  detail: {
+    prefixBytes: number;
+    stablePrefixBytes: number;
+    driftKind: PrefixDriftKind;
+    volatileReason: VolatileReason;
+    stablePrefixDropBytes?: number;
+    stablePrefixDropRatio?: number;
+    previousStablePrefixBytes?: number;
+    divergenceAtEnd?: boolean;
+  },
+): Finding {
+  return makeFinding({
+    type: "prefix-drift",
+    callSite: curr.callSite,
+    byteOffset: detail.prefixBytes,
+    timestamp: curr.timestamp,
+    costImpactUsd: uncachedInputCostUsd(curr.cost),
+    savingFactor: curr.savingFactor,
+    // 只有旧口径（易变内容）才可能是「认不准」的 medium；结构性证据一律 high。
+    confidence: detail.driftKind === "volatile" && detail.volatileReason === "unknown"
+      ? "medium"
+      : "high",
+    evidence: {
+      kind: "prefix-drift",
+      prefixBytes: detail.prefixBytes,
+      stablePrefixBytes: detail.stablePrefixBytes,
+      divergenceOffset: detail.prefixBytes,
+      volatileReason: detail.volatileReason,
+      provider: curr.provider,
+      model: curr.model,
+      requestCostUsd: requestCostUsd(curr.cost),
+      driftKind: detail.driftKind,
+      stablePrefixDropBytes: detail.stablePrefixDropBytes,
+      stablePrefixDropRatio: detail.stablePrefixDropRatio,
+      previousStablePrefixBytes: detail.previousStablePrefixBytes,
+      divergenceAtEnd: detail.divergenceAtEnd,
+    },
+  });
+}
+
+/**
+ * prefix-drift：同 call site 相邻两请求之间，**可缓存前缀被破坏**。
+ *
+ * 【为什么改判定规则（T-027，真机 P1）】
+ * 旧规则：公共前缀字节数 < 稳定前缀长度，且分叉点被判为易变内容 → 报漂移。
+ * 真机上这条规则**恒成立**：Pi 的 provider 请求体是累积式的
+ * （后一次 = 前一次 + 新增内容），分叉点必然落在末尾，于是每次请求都报一次
+ * 「公共前缀 50558 字节 < 稳定前缀 50559 字节」——只差 1 字节的纯噪声，
+ * 把真正的漂淹没了。
+ *
+ * 【新规则（按顺序）】
+ * 1. **稳定前缀相对上一请求明显缩短**（下降 ≥ {@link MIN_STABLE_PREFIX_DROP_BYTES} 字节
+ *    或 ≥ {@link MIN_STABLE_PREFIX_DROP_RATIO} 比例）→ 报 `shortened`，
+ *    证据带上下降字节数与比例。这是真机上唯一值得报的漂移形态（缓存前缀真的没了）。
+ * 2. 调用方标记 `appendOnly = true`（确认是累积式追加）→ **不报**。
+ * 3. 调用方标记 `appendOnly = false`（确认是改写而非追加）→ 报 `rewrite`。
+ * 4. 公共前缀覆盖了上一请求的**全部**字节 → 说明只是追加 → **不报**。
+ * 5. 其余情况（调用方没有「追加 vs 改写」信息，含账本路径）→ 回退旧规则，
+ *    报 `volatile`（保证既有调用方与既有测试的行为不变）。
  *
  * 判定所需的前缀分析结果由调用方从 lib/prefix.ts 的 `analyzePrefix` 传入；
  * 本模块不重新计算明文字节。
@@ -405,30 +530,57 @@ export function detectPrefixDrift(
   if (prev.callSite !== curr.callSite) return null;
   const prefixBytes = curr.prefixBytes ?? curr.divergenceOffset;
   if (prefixBytes === undefined) return null;
-  if (curr.volatile !== true) return null;
-  const stablePrefixBytes = curr.stablePrefixBytes ?? curr.requestBytes;
-  if (stablePrefixBytes === undefined) return null;
-  if (prefixBytes >= stablePrefixBytes) return null;
 
+  const prevStable = curr.previousStablePrefixBytes ?? prev.stablePrefixBytes ?? prev.requestBytes;
+  const currStable = curr.stablePrefixBytes ?? curr.requestBytes;
+  const prevBytes = curr.previousRequestBytes ?? prev.requestBytes;
   const reason: VolatileReason = curr.divergenceReason ?? "unknown";
-  return makeFinding({
-    type: "prefix-drift",
-    callSite: curr.callSite,
-    byteOffset: prefixBytes,
-    timestamp: curr.timestamp,
-    costImpactUsd: uncachedInputCostUsd(curr.cost),
-    savingFactor: curr.savingFactor,
-    confidence: reason === "unknown" ? "medium" : "high",
-    evidence: {
-      kind: "prefix-drift",
+
+  // ① 稳定前缀相对上一请求明显缩短 → 真漂移（报）。
+  if (prevStable !== undefined && currStable !== undefined && prevStable > currStable) {
+    const dropBytes = prevStable - currStable;
+    const dropRatio = prevStable > 0 ? dropBytes / prevStable : 0;
+    if (dropBytes >= MIN_STABLE_PREFIX_DROP_BYTES || dropRatio >= MIN_STABLE_PREFIX_DROP_RATIO) {
+      return makePrefixDriftFinding(curr, {
+        prefixBytes,
+        stablePrefixBytes: currStable,
+        driftKind: "shortened",
+        volatileReason: reason,
+        stablePrefixDropBytes: dropBytes,
+        stablePrefixDropRatio: roundRatio(dropRatio),
+        previousStablePrefixBytes: prevStable,
+        divergenceAtEnd: prevBytes === undefined ? undefined : prefixBytes >= prevBytes,
+      });
+    }
+  }
+
+  // ② 累积式追加（调用方确认）→ 不是漂移，不报（真机 P1 噪声的主来源）。
+  if (curr.appendOnly === true) return null;
+
+  // ③ 调用方确认是改写（分叉点不在末尾）→ 报。
+  if (curr.appendOnly === false) {
+    return makePrefixDriftFinding(curr, {
       prefixBytes,
-      stablePrefixBytes,
-      divergenceOffset: prefixBytes,
+      stablePrefixBytes: currStable ?? prefixBytes,
+      driftKind: "rewrite",
       volatileReason: reason,
-      provider: curr.provider,
-      model: curr.model,
-      requestCostUsd: requestCostUsd(curr.cost),
-    },
+      previousStablePrefixBytes: prevStable,
+      divergenceAtEnd: false,
+    });
+  }
+
+  // ④ 公共前缀覆盖了上一请求的全部字节 → 纯追加 → 不报。
+  if (prevBytes !== undefined && prefixBytes >= prevBytes) return null;
+
+  // ⑤ 回退旧规则（分叉点命中易变内容）：保证没有「追加 vs 改写」信息的调用方行为不变。
+  if (curr.volatile !== true) return null;
+  if (currStable !== undefined && prefixBytes >= currStable) return null;
+  return makePrefixDriftFinding(curr, {
+    prefixBytes,
+    stablePrefixBytes: currStable ?? prefixBytes,
+    driftKind: "volatile",
+    volatileReason: reason,
+    previousStablePrefixBytes: prevStable,
   });
 }
 

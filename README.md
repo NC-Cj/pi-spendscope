@@ -133,12 +133,16 @@ pi-spendscope · 对账（目录估算）
 插件总额：$3.20（普通调用 $2.70 + 压缩 $0.50）
 Pi footer 值：$3.20
 差额：$0.00 → 一致（容差 $0.01 内）
+范围：仅统计当前目录的会话（cwd=D:/work/proj）
 口径：目录估算（cost.totalFromProvider=false）；对账合并 usage+compaction；容差 $0.01
 ```
 
 - 读 Pi 会话目录（默认 `~/.pi/agent/sessions/`，**只读**），按父子关系去重，避免子代理成本双算。
+- **范围按当前工作目录收敛**：会话目录里躺着所有项目的会话，因此只统计会话 header 里 `cwd`
+  与当前目录一致的会话（路径比较大小写不敏感、归一化分隔符）；没有 `cwd` 信息的老会话默认保留。
+  不做这一步时，独立目录实测会把全机会话的钱算成本项目的花费。
 - footer 值来源：显式注入 → 环境变量 `PI_SPENDSCOPE_FOOTER_TOTAL`；都拿不到时输出「footer 值不可得，已跳过对账」，**不假装一致**。
-- 差额 ≥ `$0.01` 显式报「不一致」。
+- 差额 ≥ `$0.01` 显式报「不一致」；差额按**原始数值**比较，不会因为金额被舍成 `$0.00` 而「假一致」。
 
 ### `/budget`
 
@@ -202,7 +206,7 @@ pi-spendscope · L1 确定性比对（目录估算）
 ## 状态栏
 
 - 落点：`ctx.ui.setStatus("pi-spendscope", "今日 $0.42 · 目录估算")`（key 稳定，避免与其他扩展冲突）。
-- 文本形如 `今日 $0.42 · 目录估算`：含「今日 $」，金额固定两位小数，口径标注保留在文案里。
+- 文本形如 `今日 $0.42 · 目录估算`：含「今日 $」，口径标注保留在文案里；金额按量级**自适应精度**（≥`$0.01` 两位、≥`$0.0001` 四位、更小六位），小额不再显示成 `$0.00`。
 - 刷新时机：每次 `message_end` / `session_compact` 落账后，以及执行 `/spend` 之后。
 
 ---
@@ -270,13 +274,16 @@ pi-spendscope/              插件包根目录
 │   ├── collector.ts        Pi 事件 → 账本事件映射
 │   ├── prefix.ts           请求体规范化 / 指纹 / 公共前缀与分叉偏移 / 捕获模式
 │   ├── callsite.ts         call site 归组（显式 / 工具 / 骨架 / 时间四类来源）
+│   ├── callsite-v2.ts      call site v2 归组（骨架 hash 主干，≤40 字符）+ 追加/改写判定
+│   ├── money.ts            金额自适应精度格式化（≥$0.01 两位 / ≥$0.0001 四位 / 更小六位）
 │   ├── attribution.ts      findings（前缀漂移 / 冷启动 / 模型切换 / TTL / 缓存未启用）
 │   ├── batch.ts            Batch 候选（只对后台 call site，estimate 档）
 │   ├── savings.ts          节省额计算与分档（determined / estimate / potential）
 │   ├── budget.ts           日/月预算与提醒节流
 │   ├── pricing.ts          单价解析（本地目录 → 用户覆盖 → 来源标注）+ tiers + 峰谷时段
 │   ├── reconcile.ts        与 Pi footer 对账
-│   ├── sessions.ts         会话文件采集与父子关系标注
+│   ├── sessions.ts         会话文件采集与父子关系标注（+ 按 cwd 收敛对账范围）
+│   ├── scope.ts            对账范围层（按会话 cwd 过滤，纯函数）
 │   ├── spend.ts            今日 / 本会话花费汇总与文案（含状态栏文案）
 │   ├── waste.ts            浪费报告 / widget / notify 节流
 │   ├── report.ts           md / csv / html 导出与脱敏

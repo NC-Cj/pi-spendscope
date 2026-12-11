@@ -111,14 +111,16 @@ function makeParentChildFixture(): { dir: string; parentFile: string; childFile:
   const parentName = "2026-12-10T11-12-03-676Z_parent-01.jsonl";
   const parentFile = path.join(dir, parentName);
   writeJsonl(parentFile, [
-    headerLine("parent-01"),
+    // 【T-025】会话 header 的 cwd 写成会话所在目录：`/reconcile` 现在按 cwd 收敛范围，
+    // fixture 必须模拟「会话就在本目录」的真实情形（Pi 写入的就是项目 cwd）。
+    headerLine("parent-01", { cwd: dir }),
     messageLine("m-main", 0.1),
     aggregatedUsageLine("u-agg-child", 0.3),
   ]);
   const stem = parentName.replace(/\.jsonl$/, "");
   const childFile = path.join(dir, stem, "child-01", "run-0", "session.jsonl");
   writeJsonl(childFile, [
-    headerLine("child-01", { parentSession: parentFile }),
+    headerLine("child-01", { parentSession: parentFile, cwd: dir }),
     messageLine("m-child-1", 0.15),
     messageLine("m-child-2", 0.15),
   ]);

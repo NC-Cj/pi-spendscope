@@ -24,8 +24,9 @@ import path from "node:path";
 
 import { aggregate, type SpendEvent } from "../lib/ledger.ts";
 import { readSpendEvents, resolveLedgerFile } from "../lib/ledger-store.ts";
+import { formatUsdAdaptive } from "../lib/money.ts";
 import { buildReportData, exportReport, type SpendReportData } from "../lib/report.ts";
-import { COST_BASIS_LABEL, buildSpendReport, formatUsd, type SpendReport } from "../lib/spend.ts";
+import { COST_BASIS_LABEL, buildSpendReport, type SpendReport } from "../lib/spend.ts";
 import { buildWasteReport, findingsFromLedgerEvents } from "../lib/waste.ts";
 
 /** 命令名（Pi 侧以 `/export` 调用）。 */
@@ -206,6 +207,8 @@ export interface ExportSummary {
  * 生成 `/export` 的回显文案：三个文件路径 + 金额摘要。
  *
  * 金额一律标「目录估算」口径；potential 额标注「不可引用」。
+ * 金额用**自适应精度**（`lib/money.ts`）：真机实测 $0.0042 的账本
+ * 固定两位小数会显示成 $0.00（P0-2）。
  */
 export function renderExportText(summary: ExportSummary): string {
   const lines: string[] = [`pi-spendscope · 导出完成（${COST_BASIS_LABEL}）`];
@@ -213,12 +216,12 @@ export function renderExportText(summary: ExportSummary): string {
   lines.push(`CSV：${summary.csvPath}`);
   lines.push(`HTML：${summary.htmlPath}`);
 
-  const today = summary.spend === undefined ? "$0.00" : formatUsd(summary.spend.todayTotal);
-  const session = summary.spend === undefined ? "$0.00" : formatUsd(summary.spend.sessionTotal);
-  const total = summary.totalUsd === undefined ? "$0.00" : formatUsd(summary.totalUsd);
+  const today = summary.spend === undefined ? "$0.00" : formatUsdAdaptive(summary.spend.todayTotal);
+  const session = summary.spend === undefined ? "$0.00" : formatUsdAdaptive(summary.spend.sessionTotal);
+  const total = summary.totalUsd === undefined ? "$0.00" : formatUsdAdaptive(summary.totalUsd);
   lines.push(
     `金额摘要（${COST_BASIS_LABEL}）：今日 ${today} · 本会话 ${session} · 总量 ${total} · ` +
-      `确定节省额 ${formatUsd(summary.confirmedUsd)} · potential（不可引用）${formatUsd(summary.potentialUsd)}`,
+      `确定节省额 ${formatUsdAdaptive(summary.confirmedUsd)} · potential（不可引用）${formatUsdAdaptive(summary.potentialUsd)}`,
   );
 
   if (!summary.hasData) {

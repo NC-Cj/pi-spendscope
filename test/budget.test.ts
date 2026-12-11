@@ -362,6 +362,22 @@ test("/budget 观测数据不足时不外推并给出说明", () => {
   assert.equal(report.periods.find((item) => item.period === "monthly")?.projection, null);
 });
 
+test("T-026 小额已用不再显示 $0.00（自适应精度）", () => {
+  const events = [monthEvent(11, 0.0042)];
+  const { report } = collectBudgetReport({
+    cwd: tempCwd(),
+    env: {},
+    today: DAY,
+    events,
+  });
+
+  assert.ok(report.text.includes("已用：$0.0042"), report.text);
+  assert.ok(
+    !/已用：\$\d+\.\d{2}(?!\d)/.test(report.text),
+    `小额已用不应被显示成 $0.00：${report.text}`,
+  );
+});
+
 test("/budget enforce on 需二次确认才生效（第一次仍为 false）", () => {
   resetBudgetEnforceState();
   resetBudgetNotifyState();

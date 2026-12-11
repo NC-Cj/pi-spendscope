@@ -28,6 +28,7 @@ import {
   type Confidence,
   type Finding,
 } from "./attribution.ts";
+import { formatUsdAdaptive } from "./money.ts";
 
 /** Batch 候选的 finding 类型（docs/04 §3.2 分类表）。 */
 export const BATCH_FINDING_TYPE = "batch-candidate" as const;
@@ -323,9 +324,15 @@ function decideGroupSource(
   return describeCallSiteSource(group.callSite);
 }
 
-/** USD 文案格式化（6 位小数，与 roundUsd 精度一致）。 */
+/**
+ * USD 文案格式化（自适应精度：小额不再被舍成 $0.00）。
+ *
+ * 【为什么】原先固定 6 位小数（与 roundUsd 精度一致），但两位/六位混用会让
+ * 常规金额变成 `$0.421200`，可读性差且与命令层口径不一致；
+ * 统一走 `lib/money.ts` 的自适应精度。
+ */
 function formatUsd(amount: number): string {
-  return `$${amount.toFixed(6)}`;
+  return formatUsdAdaptive(amount);
 }
 
 /** 产出一条 batch 候选 finding。 */

@@ -10,6 +10,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   RECONCILE_TOLERANCE_USD,
@@ -22,6 +25,7 @@ import {
   type ReconcileEntry,
   type ReconcileSession,
 } from "../lib/reconcile.ts";
+import { runReconcileCommand } from "../commands/reconcile.ts";
 
 /** 造一条参与对账的条目。 */
 function entry(overrides: Partial<ReconcileEntry> = {}): ReconcileEntry {
@@ -331,6 +335,34 @@ test("对账文案展示总额、普通调用、压缩三行（压缩单列）",
   assert.match(text, /普通调用 \$0\.25 \+ 压缩 \$0\.50/);
   assert.match(text, /Pi footer：\$0\.75/);
   assert.match(text, /一致/);
+});
+
+test("T-026 /reconcile 小额金额不再被舍成 $0.00（差额按原始数值判定与展示）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "spendscope-reconcile-"));
+  try {
+    const text = runReconcileCommand({
+      cwd: dir,
+      env: {
+        PI_SPENDSCOPE_SESSIONS_DIR: dir,
+        PI_SPENDSCOPE_FOOTER_TOTAL: "0.0042",
+      },
+      ui: {},
+    });
+
+    // 小额 footer 值不再显示成 $0.00（真机 P0：两边都变 0.00 → 假一致）
+    assert.ok(text.includes("Pi footer 值：$0.0042"), text);
+    assert.ok(
+      !/Pi footer 值：\$\d+\.\d{2}(?!\d)/.test(text),
+      `footer 值不应被显示成 $0.00：${text}`,
+    );
+    // 差额用原始数值展示（插件侧 0，footer 侧 0.0042 → −0.0042）
+    assert.ok(text.includes("差额：-$0.0042"), text);
+    // 一致 / 不一致按原始数值与容差比较（|−0.0042| < 0.01），不拿舍入后的字符串比较
+    assert.ok(text.includes("一致（容差 $0.01 内）"), text);
+    assert.equal(RECONCILE_TOLERANCE_USD, 0.01);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("计数信息：保留条目数与被剔除条目数", () => {

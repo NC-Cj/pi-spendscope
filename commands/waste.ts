@@ -11,17 +11,19 @@
 import type { Finding } from "../lib/attribution.ts";
 import type { SpendEvent } from "../lib/ledger.ts";
 import { readSpendEvents, resolveLedgerFile } from "../lib/ledger-store.ts";
+import { formatUsdAdaptive } from "../lib/money.ts";
 import {
   buildWasteReport,
   buildWasteReportFromEvents,
   createNotifyState,
+  COST_BASIS_LABEL,
+  FINDING_TYPE_LABELS,
   markNotified,
-  renderWasteAlert,
-  renderWasteReport,
-  renderWasteWidget,
   shouldNotifyWaste,
   topWasteItems,
+  WASTE_WIDGET_TITLE,
   type NotifyState,
+  type WasteItem,
   type WasteReport,
 } from "../lib/waste.ts";
 
@@ -90,9 +92,85 @@ export function collectWasteReport(input: WasteCommandInput): WasteReport {
   return buildWasteReportFromEvents(selectEvents(events, input.sessionId));
 }
 
-/** 生成 `/waste` 的输出文案。 */
+/**
+ * 生成 `/waste` 的输出文案。
+ *
+ * 【为什么命令层自己渲染】`lib/waste.ts` 归 T-027 所有（本次只读），
+ * 它的渲染器用固定两位小数的 `formatUsd`：真机实测 $0.0042 的浪费影响会显示成 $0.00（P0-2）。
+ * 这里按同样的行结构自己渲染一遍，只把金额换成**自适应精度**
+ * （`lib/money.ts` 的 `formatUsdAdaptive`），口径措辞（「目录估算」）保持不变。
+ */
 export function renderWasteReportText(input: WasteCommandInput): string {
-  return renderWasteReport(collectWasteReport(input));
+  return renderWasteText(collectWasteReport(input));
+}
+
+/** 字节偏移文案（无偏移的 finding 类型写「不适用」）。 */
+function byteOffsetText(item: WasteItem): string {
+  return item.evidence.byteOffset === undefined ? "不适用" : String(item.evidence.byteOffset);
+}
+
+/** `/waste` 的文案（与 lib/waste.ts 的行结构一致，金额改自适应精度）。 */
+function renderWasteText(report: WasteReport): string {
+  const lines: string[] = [`pi-spendscope · 浪费归因（${COST_BASIS_LABEL}）`];
+
+  lines.push(
+    `受影响金额合计：${formatUsdAdaptive(report.totalUsd)} · 确定节省额：${formatUsdAdaptive(report.confirmedUsd)} · potential（不可引用）：${formatUsdAdaptive(report.potentialUsd)}`,
+  );
+
+  if (!report.hasData || report.items.length === 0) {
+    lines.push("还没有可归因的浪费记录：账本里没有足够的请求证据（开启请求捕获后可看到前缀漂移等归因）。");
+    return lines.join("\n");
+  }
+
+  lines.push(`共 ${report.items.length} 条 finding（按金额影响降序）：`);
+  report.items.forEach((item, index) => {
+    const label = FINDING_TYPE_LABELS[item.type] ?? item.type;
+    lines.push(`${index + 1}. [${item.type} · ${label}] call site: ${item.callSite}`);
+    lines.push(
+      `   字节偏移: ${byteOffsetText(item)} · 时间: ${item.evidence.timestamp}`,
+    );
+    lines.push(
+      `   金额影响: ${formatUsdAdaptive(item.costImpactUsd)} · 置信: ${item.evidence.confidence} · provider/model: ${item.evidence.provider}/${item.evidence.model}`,
+    );
+    lines.push(`   证据: ${item.evidence.detail}`);
+    if (item.doNotQuote) {
+      lines.push("   备注: potential 类，金额不可直接引用（依赖假设）。");
+    }
+  });
+  return lines.join("\n");
+}
+
+/** widget 内容（Top3 浪费点；金额改自适应精度）。 */
+function renderWasteWidgetText(report: WasteReport): string[] {
+  const lines: string[] = [WASTE_WIDGET_TITLE];
+  const top = topWasteItems(report, 3);
+  if (top.length === 0) {
+    lines.push("暂无浪费归因（账本里还没有可归因的请求）。");
+    return lines;
+  }
+  top.forEach((item, index) => {
+    const label = FINDING_TYPE_LABELS[item.type] ?? item.type;
+    const offset =
+      item.evidence.byteOffset === undefined ? "" : ` · 偏移 ${item.evidence.byteOffset}B`;
+    lines.push(
+      `${index + 1}. ${label} · ${item.callSite}${offset} · ${formatUsdAdaptive(item.costImpactUsd)}`,
+    );
+  });
+  lines.push(
+    `受影响合计 ${formatUsdAdaptive(report.totalUsd)} · 确定节省额 ${formatUsdAdaptive(report.confirmedUsd)}`,
+  );
+  return lines;
+}
+
+/** 定点提醒文案（金额改自适应精度；potential 类不引用金额）。 */
+function renderWasteAlertText(item: WasteItem): string {
+  const label = FINDING_TYPE_LABELS[item.type] ?? item.type;
+  const offset =
+    item.evidence.byteOffset === undefined ? "" : ` · 偏移 ${item.evidence.byteOffset}B`;
+  if (item.doNotQuote) {
+    return `pi-spendscope: 浪费提醒 · ${label} @ ${item.callSite}${offset}（金额不可引用 · ${COST_BASIS_LABEL}）`;
+  }
+  return `pi-spendscope: 浪费提醒 · ${label} @ ${item.callSite}${offset} · 金额影响 ${formatUsdAdaptive(item.costImpactUsd)}（${COST_BASIS_LABEL}）`;
 }
 
 /** 命令运行所需的最小上下文（宿主真实类型更宽，这里只声明用到的部分）。 */
@@ -127,7 +205,7 @@ export function runWasteCommand(ctx: WasteCommandContext): string {
     cwd: ctx.cwd,
     sessionId: sessionIdOf(ctx),
   });
-  const text = renderWasteReport(report);
+  const text = renderWasteText(report);
 
   try {
     ctx.ui?.notify?.(text, "info");
@@ -136,7 +214,7 @@ export function runWasteCommand(ctx: WasteCommandContext): string {
   }
 
   try {
-    ctx.ui?.setWidget?.(WASTE_WIDGET_KEY, renderWasteWidget(report));
+    ctx.ui?.setWidget?.(WASTE_WIDGET_KEY, renderWasteWidgetText(report));
   } catch {
     // widget 不可用时静默忽略（命令输出仍可用）。
   }
@@ -145,7 +223,7 @@ export function runWasteCommand(ctx: WasteCommandContext): string {
   for (const item of topWasteItems(report, 3)) {
     if (!shouldNotifyWaste(notifyState, item)) continue;
     try {
-      ctx.ui?.notify?.(renderWasteAlert(item), "warning");
+      ctx.ui?.notify?.(renderWasteAlertText(item), "warning");
     } catch {
       // UI 不可用时静默忽略。
     }

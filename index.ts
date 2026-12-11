@@ -66,11 +66,12 @@ import {
   type LooseCompactionEntry,
   type LooseMessage,
 } from "./lib/collector.ts";
-import { CallSiteTracker } from "./lib/callsite.ts";
+import { CallSiteTrackerV2 } from "./lib/callsite-v2.ts";
 import type { SpendEvent } from "./lib/ledger.ts";
 import { appendSpendEvent, readSpendEvents, resolveLedgerFile } from "./lib/ledger-store.ts";
 import { resolveCaptureMode } from "./lib/prefix.ts";
-import { buildSpendReport, formatStatusText } from "./lib/spend.ts";
+import { buildSpendReport, COST_BASIS_LABEL, STATUS_TEXT_PREFIX } from "./lib/spend.ts";
+import { formatUsdAdaptive } from "./lib/money.ts";
 
 /** 插件名，与 package.json 的 name 保持一致。 */
 export const PLUGIN_NAME = "pi-spendscope";
@@ -92,7 +93,7 @@ let captureSeq = 0;
  *
  * 只保留每个 call site 最近一次请求的字节串（含明文，仅内存比较，不落盘）。
  */
-const captureTracker = new CallSiteTracker();
+const captureTracker = new CallSiteTrackerV2();
 
 /**
  * 最近两次请求 payload 的内存缓冲（**只在内存**，不落盘、不进账本）。
@@ -153,7 +154,7 @@ function refreshStatus(ctx: ExtensionContext): void {
     const report = buildSpendReport(events, { today: new Date(), sessionId: sessionIdOf(ctx) });
     (ctx.ui as unknown as LooseUi | undefined)?.setStatus?.(
       SPEND_STATUS_KEY,
-      formatStatusText(report),
+      `${STATUS_TEXT_PREFIX}${formatUsdAdaptive(report.todayTotal)} · ${COST_BASIS_LABEL}`,
     );
   } catch {
     // 状态栏是尽力而为的辅助信息。

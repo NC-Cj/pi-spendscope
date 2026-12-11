@@ -10,7 +10,8 @@
  */
 import type { SpendEvent } from "../lib/ledger.ts";
 import { readSpendEvents, resolveLedgerFile } from "../lib/ledger-store.ts";
-import { buildSpendReport, formatSpendReport, type SpendReport } from "../lib/spend.ts";
+import { formatUsdAdaptive } from "../lib/money.ts";
+import { buildSpendReport, COST_BASIS_LABEL, type SpendReport } from "../lib/spend.ts";
 
 /** 命令名（Pi 侧以 `/spend` 调用）。 */
 export const SPEND_COMMAND_NAME = "spend";
@@ -50,9 +51,49 @@ export function collectSpendReport(input: SpendCommandInput): SpendReport {
   return buildSpendReport(events, { today: input.today, sessionId: input.sessionId });
 }
 
-/** 生成 `/spend` 的输出文案。 */
+/**
+ * 生成 `/spend` 的输出文案。
+ *
+ * 【为什么命令层自己渲染】`lib/spend.ts` 是只读模块，它的 `formatSpendReport`
+ * 用固定两位小数的 `formatUsd` 渲染金额：真机实测 $0.0042 的账本会整屏显示 $0.00（P0-2）。
+ * 这里按同样的行结构自己渲染一遍，只把金额换成**自适应精度**
+ * （`lib/money.ts` 的 `formatUsdAdaptive`），口径措辞（「目录估算」）保持不变。
+ */
 export function renderSpendReport(input: SpendCommandInput): string {
-  return formatSpendReport(collectSpendReport(input));
+  return renderSpendText(collectSpendReport(input));
+}
+
+/** `/spend` 的文案（与 lib/spend.ts 的行结构一致，金额改自适应精度）。 */
+function renderSpendText(report: SpendReport): string {
+  const lines: string[] = [`pi-spendscope · 花费（${COST_BASIS_LABEL}）`];
+
+  if (report.hasTodayData) {
+    lines.push(
+      `今日总额：${formatUsdAdaptive(report.todayTotal)}（${report.todayCallCount} 次调用）`,
+    );
+  } else {
+    lines.push("今天还没有花钱记录。");
+  }
+
+  if (report.todayCompactionCount > 0) {
+    lines.push(
+      `今日压缩（单列，不计入总额）：${formatUsdAdaptive(report.todayCompactionTotal)}（${report.todayCompactionCount} 次）`,
+    );
+  }
+
+  if (report.sessionCallCount > 0 || report.sessionCompactionCount > 0) {
+    lines.push(
+      `本会话总额：${formatUsdAdaptive(report.sessionTotal)}（${report.sessionCallCount} 次调用）`,
+    );
+  }
+
+  if (report.sessionCompactionCount > 0) {
+    lines.push(
+      `本会话压缩（单列，不计入总额）：${formatUsdAdaptive(report.sessionCompactionTotal)}（${report.sessionCompactionCount} 次）`,
+    );
+  }
+
+  return lines.join("\n");
 }
 
 /** 命令运行所需的最小上下文（宿主真实类型更宽，这里只声明用到的部分）。 */

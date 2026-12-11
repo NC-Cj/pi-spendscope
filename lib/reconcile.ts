@@ -39,7 +39,7 @@
  * 因此可在无 Pi 环境下直接单测。
  */
 import { dedupKey, type SpendEvent, type SpendEventKind } from "./ledger.ts";
-import { formatUsd } from "./spend.ts";
+import { formatUsdAdaptive } from "./money.ts";
 
 /** 对账容差（USD）：`|delta| < 0.01` 视为与 Pi footer 一致（严格小于）。 */
 export const RECONCILE_TOLERANCE_USD = 0.01;
@@ -293,12 +293,12 @@ export function reconcile(
 export function formatReconcileResult(result: ReconcileResult): string {
   const lines: string[] = ["pi-spendscope · 对账（目录估算）"];
   lines.push(
-    `插件合计：${formatUsd(result.total)}（普通调用 ${formatUsd(result.usageTotal)} + 压缩 ${formatUsd(result.compactionTotal)}）`,
+    `插件合计：${formatUsdAdaptive(result.total)}（普通调用 ${formatUsdAdaptive(result.usageTotal)} + 压缩 ${formatUsdAdaptive(result.compactionTotal)}）`,
   );
-  lines.push(`Pi footer：${formatUsd(result.footerTotal)}`);
+  lines.push(`Pi footer：${formatUsdAdaptive(result.footerTotal)}`);
   const verdict = result.withinTolerance
-    ? `一致（容差 ${formatUsd(result.tolerance)} 内）`
-    : `不一致（超出容差 ${formatUsd(result.tolerance)}）`;
-  lines.push(`差额：${formatUsd(result.delta)}（${verdict}）`);
+    ? `一致（容差 ${formatUsdAdaptive(result.tolerance)} 内）`
+    : `不一致（超出容差 ${formatUsdAdaptive(result.tolerance)}）`;
+  lines.push(`差额：${formatUsdAdaptive(result.delta)}（${verdict}）`);
   return lines.join("\n");
 }

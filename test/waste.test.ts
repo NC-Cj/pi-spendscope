@@ -148,6 +148,23 @@ test("/waste 文案列出 findings，且每条含证据（call site、字节偏�
   assert.ok(text.indexOf("金额影响: $1.80") < text.indexOf("金额影响: $0.42"), text);
 });
 
+test("T-026 /waste 小额金额影响不再显示 $0.00（自适应精度）", () => {
+  const events = [
+    captureEvent({ messageId: "cap-1", ts: T1, callSite: "tool:read_file:ab12cd34" }),
+    usageEvent({ messageId: "msg-1", ts: T2, cost: { total: 0.0042, input: 0.0042 } }),
+  ];
+
+  const text = renderWasteReportText({ cwd: "/tmp/unused", events });
+
+  assert.ok(text.includes("金额影响: $0.0042"), `小额金额应保留四位小数：${text}`);
+  // 两位小数的写法（$0.00）不应出现：小额必须走自适应精度
+  assert.ok(
+    !/金额影响: \$\d+\.\d{2}(?!\d)/.test(text),
+    `小额金额不应被显示成 $0.00：${text}`,
+  );
+  assert.ok(text.includes(COST_BASIS_LABEL), "金额口径未标注「目录估算」");
+});
+
 test("报告项按金额影响降序，金额两位小数并标注「目录估算」口径", () => {
   const report = buildWasteReportFromEvents(driftSample());
 

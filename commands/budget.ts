@@ -32,14 +32,15 @@ import {
   createBudgetState,
   dailyBudgetKey,
   evaluateAndUpdateBudget,
-  formatBudgetReport,
   isEnforceEnabledInEnv,
   monthlyBudgetKey,
   parseEnforceToggle,
+  periodLabel,
   projectMonthlySpend,
   BUDGET_ENFORCE_ENV,
   DEFAULT_WARN_RATIO,
   ENFORCE_CONFIRMATION_PROMPT,
+  EXCEEDED_RATIO,
   PROJECTION_INSUFFICIENT_TEXT,
   type BudgetEvaluation,
   type BudgetPeriod,
@@ -49,6 +50,7 @@ import {
 } from "../lib/budget.ts";
 import { aggregate, type SpendEvent } from "../lib/ledger.ts";
 import { readSpendEvents, resolveLedgerFile } from "../lib/ledger-store.ts";
+import { formatUsdAdaptive } from "../lib/money.ts";
 import { isOnLocalDay, localDayKey } from "../lib/spend.ts";
 
 /** 命令名（Pi 侧以 `/budget` 调用）。 */
@@ -272,9 +274,19 @@ function keyForPeriod(period: BudgetPeriod, today: Date): string {
   return period === "daily" ? dailyBudgetKey(today) : monthlyBudgetKey(today);
 }
 
+/** 百分比文案（整数百分比，避免浮点尾巴：80% / 120%）。与 lib/budget.ts 保持一致。 */
+function formatPercent(ratio: number): string {
+  const percent = Math.round(ratio * 1000) / 10;
+  return `${Number(percent.toFixed(1))}%`;
+}
+
 /**
- * 周期展示行：复用 lib/budget.ts 的 `formatBudgetReport`，
- * 去掉它的标题行（标题由整份报告统一给一次）。
+ * 周期展示行。
+ *
+ * 【为什么命令层自己渲染】`lib/budget.ts` 的 `formatBudgetReport` 用固定两位小数的
+ * `formatUsd`：真机实测 $0.0042 的「已用 / 剩余 / 日均」会显示成 $0.00（P0-2）。
+ * 这里按同样的行结构自己渲染一遍，只把金额换成**自适应精度**
+ * （`lib/money.ts` 的 `formatUsdAdaptive`），口径措辞与阈值文案保持不变。
  */
 function periodLines(
   evaluation: BudgetEvaluation,
@@ -285,18 +297,51 @@ function periodLines(
     enforce: boolean;
   },
 ): string[] {
+  const lines: string[] = [];
+
+  lines.push(
+    `周期：${periodLabel(period)}${evaluation.budgetKey ? `（${evaluation.budgetKey}）` : ""}`,
+  );
+  lines.push(`额度：${evaluation.limitUsd > 0 ? formatUsdAdaptive(evaluation.limitUsd) : "未设置"}`);
+  lines.push(
+    `已用：${formatUsdAdaptive(evaluation.spentUsd)}` +
+      `${evaluation.limitUsd > 0 ? `（${formatPercent(evaluation.ratio)}）` : ""}`,
+  );
+  lines.push(`剩余：${formatUsdAdaptive(evaluation.remainingUsd)}`);
+
+  if (evaluation.overspentUsd > 0) {
+    lines.push(`超额：${formatUsdAdaptive(evaluation.overspentUsd)}`);
+  }
+
+  const enforce = options.enforce === true;
+
+  if (evaluation.level === "ok") {
+    lines.push(`状态：正常（低于 ${formatPercent(evaluation.warnRatio)} 提醒阈值）`);
+  } else if (evaluation.level === "warn") {
+    lines.push(`状态：已达 ${formatPercent(evaluation.warnRatio)} 提醒阈值（只提醒，不阻断请求）`);
+  } else {
+    lines.push(
+      enforce
+        ? `状态：已超限（${formatPercent(EXCEEDED_RATIO)} 以上；enforce 已开启：记录并提示拦截，` +
+          `插件不接管 Pi 请求流）`
+        : `状态：已超限（${formatPercent(EXCEEDED_RATIO)} 以上，只提醒，不阻断请求）`,
+    );
+  }
+
   const projection = options.projection ?? null;
-  return formatBudgetReport(evaluation, {
-    period,
-    enforce: options.enforce,
-    dailyAverageUsd: projection ? projection.dailyAverage : undefined,
-    projectedUsd: projection ? projection.projectedMonthly : undefined,
-    observedDays: projection ? projection.daysObserved : undefined,
-    projectionBasisText: projection ? projection.basisText : undefined,
-    projectionNote: options.projectionNote,
-  })
-    .split("\n")
-    .slice(1);
+  if (projection) {
+    lines.push(`日均：${formatUsdAdaptive(projection.dailyAverage)}（${projection.daysObserved} 天观测）`);
+    lines.push(
+      `外推：${formatUsdAdaptive(projection.projectedMonthly)}（基于 ${projection.daysObserved} 天观测）`,
+    );
+    lines.push(`外推倍数：${projection.basisText}`);
+  }
+
+  if (typeof options.projectionNote === "string" && options.projectionNote.length > 0) {
+    lines.push(options.projectionNote);
+  }
+
+  return lines;
 }
 
 /** 未配置额度的友好提示（说明怎么配，不编造未实现的开关）。 */

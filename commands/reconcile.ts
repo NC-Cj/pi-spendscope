@@ -4,7 +4,7 @@
  * 约定来源：
  * - 对账口径与去重规则：lib/reconcile.ts（只读模块，本文件不改它）
  * - 会话文件采集与父子关系：lib/sessions.ts
- * - 金额格式化：lib/spend.ts（`formatUsd`）
+ * - 金额格式化：lib/money.ts（自适应精度；`lib/spend.ts` 的 `formatUsd` 固定两位小数）
  *
  * 【为什么需要这个命令】插件账本与 Pi footer 是两套口径下的同一笔钱。
  * 最大风险是子代理成本双算（子代理条目同时出现在父会话 transcript 与子会话文件里），
@@ -15,8 +15,8 @@
  * 【安全】只读：不改会话文件、不写 `~/.pi/agent/` 下任何文件、不改模型、不阻断请求。
  */
 import { dedupeReconcileEntries, reconcile, reconcileTotals, RECONCILE_TOLERANCE_USD, type ReconcileResult } from "../lib/reconcile.ts";
-import { collectReconcileInput, resolveSessionsDir } from "../lib/sessions.ts";
-import { formatUsd } from "../lib/spend.ts";
+import { collectReconcileInputScoped, resolveSessionsDir } from "../lib/sessions.ts";
+import { formatUsdAdaptive } from "../lib/money.ts";
 
 /** 命令名（Pi 侧以 `/reconcile` 调用）。 */
 export const RECONCILE_COMMAND_NAME = "reconcile";
@@ -44,13 +44,21 @@ export interface ReconcileCommandReport {
   droppedEntries: number;
   /** 会话目录（本次扫描的目录）。 */
   sessionsDir: string;
+  /** 对账范围（本次只统计该 cwd 下的会话；未生效时为 undefined）。 */
+  scopeCwd?: string;
   /** footer 值来源。 */
   footerSource: "explicit" | "env" | "unavailable";
 }
 
 /** 命令输入：环境变量 / 目录 / footer 值都可注入（测试用）。 */
 export interface ReconcileCommandInput {
-  /** 项目工作目录（当前实现只用于上下文，不决定会话目录）。 */
+  /**
+   * 项目工作目录（决定**对账范围**：只统计该 cwd 下的会话）。
+   *
+   * 【为什么】会话目录（默认 `~/.pi/agent/sessions`）下躺着**所有项目**的会话；
+   * 不按 cwd 过滤时，真机实测把全机 61 个会话的钱算成了本项目的花费。
+   * 留空表示不过滤（保持旧行为，便于回退排查）。
+   */
   cwd: string;
   /** 环境变量来源，默认 process.env。 */
   env?: Record<string, string | undefined>;
@@ -67,32 +75,57 @@ export interface ReconcileCommandContext {
   ui: { notify?: (message: string, type?: "info" | "warning" | "error") => void };
 }
 
-/** 口径说明（每个报告都要写清金额口径、对账合并口径与容差）。 */
-function basisLine(tolerance: number): string {
-  return `口径：目录估算（cost.totalFromProvider=false）；对账合并 usage+compaction；容差 ${formatUsd(tolerance)}`;
+/** 范围说明（让用户知道只算了当前目录的会话）。 */
+function scopeLine(cwd: string): string {
+  return `范围：仅统计当前目录的会话（cwd=${cwd}）`;
 }
 
-/** 生成「有 footer 值」时的文案。 */
-function renderMatched(result: ReconcileResult): string {
-  const verdict = result.withinTolerance
-    ? `一致（容差 ${formatUsd(result.tolerance)} 内）`
-    : `不一致（超出容差 ${formatUsd(result.tolerance)}）`;
+/** 口径说明（每个报告都要写清金额口径、对账合并口径与容差）。 */
+function basisLine(tolerance: number): string {
+  return `口径：目录估算（cost.totalFromProvider=false）；对账合并 usage+compaction；容差 ${formatUsdAdaptive(tolerance)}`;
+}
+
+/**
+ * 生成「有 footer 值」时的文案。
+ *
+ * 【关键】一致 / 不一致的判定用**原始数值**（`Math.abs(delta) < tolerance`），
+ * 绝不拿格式化后的字符串比较：真机实测 $0.0042 的账本在两位小数下
+ * 插件总额与 footer 都被舍成 $0.00，看上去「一致（容差 $0.01 内）」——那是**假一致**
+ * （容差 $0.01 比单会话金额还大 2 倍）。
+ */
+function renderMatched(result: ReconcileResult, scopeCwd?: string): string {
+  // 原始数值比较（容差仍是 RECONCILE_TOLERANCE_USD，由 lib/reconcile.ts 传入）。
+  const withinTolerance = Math.abs(result.delta) < result.tolerance;
+  // 【为什么】浮点尾差（如 1e-9）会渲染成「$0.000000」，看着像有差额；
+  // 小于 1e-6 的差额按 0 显示（判定仍用原始数值，不受影响）。
+  const deltaDisplay = Math.abs(result.delta) < 1e-6 ? 0 : result.delta;
+  const verdict = withinTolerance
+    ? `一致（容差 ${formatUsdAdaptive(result.tolerance)} 内）`
+    : `不一致（超出容差 ${formatUsdAdaptive(result.tolerance)}）`;
   return [
     "pi-spendscope · 对账（目录估算）",
-    `插件总额：${formatUsd(result.total)}（普通调用 ${formatUsd(result.usageTotal)} + 压缩 ${formatUsd(result.compactionTotal)}）`,
-    `Pi footer 值：${formatUsd(result.footerTotal)}`,
-    `差额：${formatUsd(result.delta)} → ${verdict}`,
+    `插件总额：${formatUsdAdaptive(result.total)}（普通调用 ${formatUsdAdaptive(result.usageTotal)} + 压缩 ${formatUsdAdaptive(result.compactionTotal)}）`,
+    `Pi footer 值：${formatUsdAdaptive(result.footerTotal)}`,
+    `差额：${formatUsdAdaptive(deltaDisplay)} → ${verdict}`,
+    ...(scopeCwd ? [scopeLine(scopeCwd)] : []),
     basisLine(result.tolerance),
   ].join("\n");
 }
 
 /** 生成「footer 值不可得」时的文案（显式说明跳过对账，不假装一致）。 */
-function renderSkipped(total: number, usageTotal: number, compactionTotal: number, tolerance: number): string {
+function renderSkipped(
+  total: number,
+  usageTotal: number,
+  compactionTotal: number,
+  tolerance: number,
+  scopeCwd?: string,
+): string {
   return [
     "pi-spendscope · 对账（目录估算）",
-    `插件总额：${formatUsd(total)}（普通调用 ${formatUsd(usageTotal)} + 压缩 ${formatUsd(compactionTotal)}）`,
+    `插件总额：${formatUsdAdaptive(total)}（普通调用 ${formatUsdAdaptive(usageTotal)} + 压缩 ${formatUsdAdaptive(compactionTotal)}）`,
     "Pi footer 值：不可得",
     "差额：不可得 —— footer 值不可得，已跳过对账",
+    ...(scopeCwd ? [scopeLine(scopeCwd)] : []),
     basisLine(tolerance),
   ].join("\n");
 }
@@ -106,13 +139,26 @@ function renderSkipped(total: number, usageTotal: number, compactionTotal: numbe
 export function collectReconcileReport(input: ReconcileCommandInput): ReconcileCommandReport {
   const env = input.env ?? process.env;
   const sessionsDir = input.sessionsDir ?? resolveSessionsDir(env);
-  const collected = collectReconcileInput(sessionsDir, { env, footerTotal: input.footerTotal });
+  // 【为什么】会话目录 ≠ 项目目录：会话目录下有**所有项目**的会话，
+  // 不过滤会把全机的花费算成本项目的花费（真机 P0 缺陷）。
+  const collected = collectReconcileInputScoped(sessionsDir, {
+    env,
+    footerTotal: input.footerTotal,
+    cwd: input.cwd,
+  });
+  const scopeCwd = input.cwd ? input.cwd : undefined;
 
   if (collected.footerTotal === undefined) {
     const totals = reconcileTotals(collected.sessions);
     const outcome = dedupeReconcileEntries(collected.sessions);
     return {
-      text: renderSkipped(totals.total, totals.usageTotal, totals.compactionTotal, RECONCILE_TOLERANCE_USD),
+      text: renderSkipped(
+        totals.total,
+        totals.usageTotal,
+        totals.compactionTotal,
+        RECONCILE_TOLERANCE_USD,
+        scopeCwd,
+      ),
       total: totals.total,
       footerTotal: undefined,
       delta: undefined,
@@ -120,13 +166,14 @@ export function collectReconcileReport(input: ReconcileCommandInput): ReconcileC
       countedEntries: outcome.kept.length,
       droppedEntries: outcome.dropped.length,
       sessionsDir,
+      scopeCwd,
       footerSource: collected.footerSource,
     };
   }
 
   const result = reconcile(collected.sessions, collected.footerTotal);
   return {
-    text: renderMatched(result),
+    text: renderMatched(result, scopeCwd),
     total: result.total,
     footerTotal: result.footerTotal,
     delta: result.delta,
@@ -159,7 +206,7 @@ export function runReconcileCommand(ctx: ReconcileCommandContext): string {
       "插件总额：不可得",
       "Pi footer 值：不可得",
       `差额：不可得 —— 对账失败：${reason}`,
-      `口径：目录估算（cost.totalFromProvider=false）；对账合并 usage+compaction；容差 ${formatUsd(RECONCILE_TOLERANCE_USD)}`,
+      `口径：目录估算（cost.totalFromProvider=false）；对账合并 usage+compaction；容差 ${formatUsdAdaptive(RECONCILE_TOLERANCE_USD)}`,
     ].join("\n");
   }
   try {

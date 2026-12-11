@@ -99,6 +99,25 @@ test("/spend 输出今日总额，数值与注入事件的 sum 相等", () => {
   assert.ok(text.includes(COST_BASIS_LABEL), "金额口径未标注「目录估算」");
 });
 
+test("T-026 小额花费不再显示 $0.00（自适应精度）", () => {
+  const events = [usageEvent({ messageId: "msg-small", cost: { total: 0.0042 } as never })];
+
+  const text = renderSpendReport({
+    cwd: "/tmp/unused",
+    sessionId: "sess-1",
+    today: TODAY,
+    events,
+  });
+
+  assert.ok(text.includes("今日总额：$0.0042"), `小额今日总额应保留四位小数：${text}`);
+  // 两位小数的写法（$0.00）不应出现：小额必须走自适应精度
+  assert.ok(
+    !/今日总额：\$\d+\.\d{2}(?!\d)/.test(text),
+    `小额金额不应被显示成 $0.00：${text}`,
+  );
+  assert.ok(text.includes(COST_BASIS_LABEL), "金额口径未标注「目录估算」");
+});
+
 test("状态栏文本含「今日 $」且金额固定两位小数", () => {
   const report = buildSpendReport(
     [usageEvent({ cost: { total: 0.4212 } as never })],
